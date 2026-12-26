@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod backend;
+mod extras;
 mod fx;
 use backend::{Game, Msg};
 use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Sense, Stroke, ViewportCommand as Cmd};
@@ -12,10 +13,10 @@ const DIM: Color32 = Color32::from_rgb(140, 140, 145);
 use fx::ink;
 
 #[derive(PartialEq, Clone, Copy)]
-enum Page { Library, Favorites, Downloads, Settings }
+enum Page { Library, Favorites, Downloads, Settings, Free }
 #[derive(PartialEq, Clone, Copy)]
 enum Sort { Recent, Az, Za }
-enum Act { Play(String, bool), Ask(String), Update(String), Verify(String), Remove(String), Fav(String), Options(String) }
+enum Act { Play(String, bool), Ask(String), Update(String), Verify(String), Remove(String), Fav(String), Options(String), Sync(String), Shortcut(String) }
 #[derive(Default)]
 struct Download { id: String, pid: Option<u32>, args: Vec<String>, input: String, progress: f32, eta: String,
     size: f32, install: f32, got: f32, written: f32, net: Vec<f32>, disk: Vec<f32> }
@@ -28,6 +29,8 @@ struct App {
     logged_in: bool, loading: bool, download: Option<Download>,
     snow: u8, accent: usize, sounds: bool, ignore: u32, toast: f64, shown: String,
     install: Option<String>, high: bool, epic: bool, remove: Option<String>,
+    sync: bool, size: Option<(String, Result<(u64, u64), String>)>, pending: Option<String>,
+    free: Option<Result<Vec<extras::Free>, String>>, checking: bool,
     close: bool, workers: u8, busy: u32, opts: Option<(String, String, String)>,
 }
 
@@ -83,6 +86,9 @@ impl App {
             snow: read("snow.txt").parse().unwrap_or(1), accent: read("accent.txt").parse().unwrap_or(7),
             sounds: read("sounds.txt") != "off", ignore: 0, toast: 0.0, shown: String::new(),
             install: None, high: false, epic: false, remove: None,
+            sync: read("sync.txt") == "on", size: None, free: None, checking: false,
+            pending: std::env::args().skip_while(|a| a != "--launch").nth(1)
+                .filter(|a| !a.starts_with('-') && a.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')),
             close: read("close.txt") != "off", workers: read("workers.txt").parse().unwrap_or(0), busy: 0, opts: None,
         }
     }
@@ -101,6 +107,8 @@ impl App {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Library(g) => { backend::prefetch(&g, ctx.clone()); self.logged_in = !g.is_empty(); self.games = g; self.loading = false; }
+                Msg::Size(id, size) => self.size = Some((id, size)),
+                Msg::Free(list) => { self.free = Some(list); self.checking = false; }
                 Msg::Line(l) => if let Some(d) = &mut self.download {
                     let num = |k: &str| l.split(k).nth(1).and_then(|x| x.split_whitespace().next())
                         .and_then(|x| x.trim_end_matches('%').parse::<f32>().ok());
@@ -161,7 +169,21 @@ impl App {
             Act::Play(id, offline) => {
                 let all: serde_json::Value = serde_json::from_str(&read("launch.json")).unwrap_or_default();
                 let get = |k: &str| all[id.as_str()][k].as_str().unwrap_or("").to_string();
-                backend::launch(&id, offline, &get("args"), &get("env"), self.tx.clone(), ctx.clone());
+                let (extra, env) = (get("args"), get("env"));
+                let sync = self.sync && !offline && self.games.iter().any(|g| g.id == id && g.cloud);
+                if sync {
+                    let (game, tx, ctx) = (id.clone(), self.tx.clone(), ctx.clone());
+                    std::thread::spawn(move || match extras::sync(&game) {
+                        Ok(()) => backend::launch(&game, false, &extra, &env, tx, ctx),
+                        Err(e) => {
+                            let log = format!("Cloud sync: {e} Use Play offline or turn sync off.");
+                            let _ = tx.send(Msg::Done { what: "Launch".into(), ok: false, log });
+                            ctx.request_repaint();
+                        }
+                    });
+                } else {
+                    backend::launch(&id, offline, &extra, &env, self.tx.clone(), ctx.clone());
+                }
                 self.status = "Starting game…".into();
                 self.recent.retain(|x| x != &id);
                 self.recent.insert(0, id);
@@ -173,7 +195,29 @@ impl App {
                 let (a, e) = (get("args"), get("env"));
                 self.opts = Some((id, a, e));
             }
-            Act::Ask(id) => { self.install = Some(id); self.high = false; self.epic = false; }
+            Act::Sync(id) => {
+                if !self.games.iter().any(|g| g.id == id && g.cloud) { self.status = "This game has no Epic cloud saves.".into(); return; }
+                self.busy += 1;
+                self.status = "Backing up and syncing saves…".into();
+                let (tx, ctx) = (self.tx.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let r = extras::sync(&id);
+                    let _ = tx.send(Msg::Done { what: "Cloud sync".into(), ok: r.is_ok(), log: r.err().unwrap_or_default() });
+                    ctx.request_repaint();
+                });
+            }
+            Act::Shortcut(id) => {
+                let title = self.games.iter().find(|g| g.id == id).map_or(id.clone(), |g| g.title.clone());
+                self.status = match extras::shortcut(&id, &title) { Ok(()) => "Shortcut added to your desktop.".into(), Err(e) => e };
+            }
+            Act::Ask(id) => {
+                self.size = None;
+                let (game, tx, c) = (id.clone(), self.tx.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let size = extras::size(&game);
+                    let _ = tx.send(Msg::Size(game, size));
+                    c.request_repaint();
+                }); self.install = Some(id); self.high = false; self.epic = false; }
             Act::Update(id) => self.start(id.clone(), &["-y", "update", &id, "--skip-sdl"], "", ctx),
             Act::Verify(id) => { self.run("Verify", &["verify", &id], "", ctx); }
             Act::Remove(id) => self.remove = Some(id),
@@ -196,7 +240,7 @@ impl App {
             ui.label(fx::bold("LAUNCHER", 15.0, DIM));
             ui.add_space(20.0);
             for (p, name) in [(Page::Library, "LIBRARY"), (Page::Favorites, "FAVORITES"),
-                              (Page::Settings, "SETTINGS")] {
+                              (Page::Free, "FREE GAMES"), (Page::Settings, "SETTINGS")] {
                 let color = if self.page == p { ink() } else { DIM };
                 let r = ui.add(egui::Button::new(RichText::new(name).size(12.0).color(color)).frame(false));
                 let r = if self.page == p { r.on_hover_cursor(egui::CursorIcon::Default) } else { r };
@@ -292,7 +336,7 @@ impl App {
             let area = egui::Area::new("card_menu".into()).order(egui::Order::Foreground).fixed_pos(self.menu_at)
                 .show(ui.ctx(), |ui| egui::Frame::popup(ui.style()).show(ui, |ui| {
                     for (text, a) in [("Play offline", Act::Play(id.clone(), true)), ("Launch options", Act::Options(id.clone())),
-                        ("Update", Act::Update(id.clone())), ("Verify files", Act::Verify(id.clone())), ("Uninstall", Act::Remove(id.clone()))] {
+                        ("Sync cloud saves", Act::Sync(id.clone())), ("Desktop shortcut", Act::Shortcut(id.clone())), ("Update", Act::Update(id.clone())), ("Verify files", Act::Verify(id.clone())), ("Uninstall", Act::Remove(id.clone()))] {
                         if ui.add_sized([130.0, 24.0], egui::Button::new(text).frame(false)).clicked() { act = Some(a); self.menu = None; }
                     }
                 }));
@@ -372,6 +416,13 @@ impl App {
                 }
                 ui.label("Close the launcher completely");
             }); });
+            section(&mut c[1], "CLOUD SAVES", &mut |ui| { ui.horizontal(|ui| {
+                if fx::switch(ui, self.sync, accent).clicked() {
+                    self.sync = !self.sync;
+                    save("sync.txt", if self.sync { "on" } else { "off" });
+                }
+                ui.label("Back up and sync before playing");
+            }); });
             section(&mut c[1], "DOWNLOAD WORKERS", &mut |ui| { ui.horizontal(|ui| {
                 for n in [0u8, 4, 8, 16, 32] {
                     let name = if n == 0 { "Auto".to_string() } else { n.to_string() };
@@ -396,6 +447,34 @@ impl App {
         });
     }
 
+    fn free_page(&mut self, ui: &mut egui::Ui) {
+        ui.label(fx::bold("FREE GAMES", 32.0, ink()));
+        if ui.add(pill("Check weekly free games", false)).clicked() && !self.checking {
+            self.checking = true;
+            let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(Msg::Free(extras::free_games()));
+                ctx.request_repaint();
+            });
+        }
+        if self.checking { ui.spinner(); }
+        match &self.free {
+            None => {}
+            Some(Err(e)) => { ui.label(format!("Could not check: {e}")); }
+            Some(Ok(list)) => {
+                if list.is_empty() { ui.label("No free games right now."); }
+                egui::ScrollArea::vertical().show(ui, |ui| for g in list {
+                    card().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(fx::bold(&g.title, 18.0, ink()));
+                        ui.label(format!("Free until {}", g.ends));
+                        if ui.add(pill("Claim in browser", true)).clicked() { ui.ctx().open_url(egui::OpenUrl::new_tab(&g.url)); }
+                    });
+                });
+            }
+        }
+    }
+
     fn browse(&mut self) {
         if let Some(p) = rfd::FileDialog::new().pick_folder() {
             self.folder = p.display().to_string();
@@ -415,6 +494,18 @@ impl App {
                     ui.label(RichText::new(&self.folder).color(ink()));
                     if ui.add(pill("Browse", false)).clicked() { self.browse(); }
                 });
+                match self.size.as_ref().filter(|s| s.0 == id) {
+                    None => { ui.label("Checking size…"); }
+                    Some((_, Err(e))) => { ui.label(format!("Size unknown: {e}")); }
+                    Some((_, Ok((download, disk)))) => {
+                        let gb = |b: u64| b as f64 / 1_073_741_824.0;
+                        ui.label(format!("Download up to {:.1} GB · needs up to {:.1} GB", gb(*download), gb(*disk)));
+                        if let Some(free) = extras::free_space(&self.folder) {
+                            ui.label(format!("Free on this drive: {:.1} GB", gb(free)));
+                            if free < *disk { ui.label(RichText::new("This drive may not have enough space.").color(Color32::from_rgb(248, 113, 113))); }
+                        }
+                    }
+                }
                 if id == "Fortnite" {
                     ui.separator();
                     ui.checkbox(&mut self.high, "High quality textures (otherwise streamed)");
@@ -469,6 +560,9 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive(ctx);
+        if !self.loading && self.logged_in {
+            if let Some(id) = self.pending.take() { self.act(Act::Play(id, false), ctx); }
+        }
         fx::pick(self.accent);
         if ctx.style().visuals.override_text_color != Some(ink()) { ctx.style_mut(|s| s.visuals.override_text_color = Some(ink())); }
         let side = egui::Margin::symmetric(24.0, 0.0);
@@ -504,6 +598,7 @@ impl eframe::App for App {
             match self.page {
                 Page::Downloads => self.downloads(ui),
                 Page::Settings => self.settings(ui),
+                Page::Free => self.free_page(ui),
                 _ => act = self.library(ui),
             }
         });
