@@ -6,7 +6,7 @@ use serde_json::Value;
 
 const LEGENDARY: &[u8] = include_bytes!("../legendary.exe");
 
-pub struct Game { pub id: String, pub title: String, pub cover: String, pub installed: bool, pub cloud: bool }
+pub struct Game { pub id: String, pub title: String, pub cover: String, pub installed: bool, pub cloud: bool, pub dlcs: Vec<(String, String, bool)> }
 
 pub enum Msg {
     Library(Vec<Game>),
@@ -111,7 +111,12 @@ pub fn refresh(tx: Sender<Msg>, ctx: Context) {
                     .and_then(|i| i["url"].as_str())
                     .map(|u| format!("{}?h=360&w=270&resize=1", u.replace(' ', "%20")))
                     .unwrap_or_default();
-                Game { installed: installed.contains(&id), cover,
+                let dlcs = g["dlcs"].as_array().into_iter().flatten().filter_map(|d| {
+                    let app = d["app_name"].as_str()?.to_string();
+                    let have = installed.contains(&app);
+                    Some((app, d["app_title"].as_str()?.to_string(), have))
+                }).collect();
+                Game { dlcs, installed: installed.contains(&id), cover,
                        cloud: g["metadata"]["customAttributes"]["CloudSaveFolder"]["value"].is_string(),
                        title: g["app_title"].as_str().unwrap_or(&id).to_string(), id }
             }).collect();

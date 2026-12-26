@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod backend;
 mod extras;
+mod more;
 mod fx;
 use backend::{Game, Msg};
 use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Sense, Stroke, ViewportCommand as Cmd};
@@ -16,7 +17,7 @@ use fx::ink;
 enum Page { Library, Favorites, Downloads, Settings, Free }
 #[derive(PartialEq, Clone, Copy)]
 enum Sort { Recent, Az, Za }
-enum Act { Play(String, bool), Ask(String), Update(String), Verify(String), Remove(String), Fav(String), Options(String), Sync(String), Shortcut(String) }
+enum Act { Play(String, bool), Ask(String), Update(String), Verify(String), Remove(String), Fav(String), Options(String), Sync(String), Shortcut(String), Dlc(String) }
 #[derive(Default)]
 struct Download { id: String, pid: Option<u32>, args: Vec<String>, input: String, progress: f32, eta: String,
     size: f32, install: f32, got: f32, written: f32, net: Vec<f32>, disk: Vec<f32> }
@@ -32,6 +33,7 @@ struct App {
     sync: bool, size: Option<(String, Result<(u64, u64), String>)>, pending: Option<String>,
     free: Option<Result<Vec<extras::Free>, String>>, checking: bool,
     covers: std::collections::VecDeque<String>,
+    dlc: Option<String>, update_note: String, update_rx: Option<mpsc::Receiver<String>>,
     close: bool, workers: u8, busy: u32, opts: Option<(String, String, String)>,
 }
 
@@ -91,6 +93,7 @@ impl App {
             pending: std::env::args().skip_while(|a| a != "--launch").nth(1)
                 .filter(|a| !a.starts_with('-') && a.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')),
             covers: Default::default(),
+            dlc: None, update_note: String::new(), update_rx: None,
             close: read("close.txt") != "off", workers: read("workers.txt").parse().unwrap_or(0), busy: 0, opts: None,
         }
     }
@@ -197,6 +200,7 @@ impl App {
                 let (a, e) = (get("args"), get("env"));
                 self.opts = Some((id, a, e));
             }
+            Act::Dlc(id) => self.dlc = Some(id),
             Act::Sync(id) => {
                 if !self.games.iter().any(|g| g.id == id && g.cloud) { self.status = "This game has no Epic cloud saves.".into(); return; }
                 self.busy += 1;
@@ -355,7 +359,7 @@ impl App {
             let area = egui::Area::new("card_menu".into()).order(egui::Order::Foreground).fixed_pos(self.menu_at)
                 .show(ui.ctx(), |ui| egui::Frame::popup(ui.style()).show(ui, |ui| {
                     for (text, a) in [("Play offline", Act::Play(id.clone(), true)), ("Launch options", Act::Options(id.clone())),
-                        ("Sync cloud saves", Act::Sync(id.clone())), ("Desktop shortcut", Act::Shortcut(id.clone())), ("Update", Act::Update(id.clone())), ("Verify files", Act::Verify(id.clone())), ("Uninstall", Act::Remove(id.clone()))] {
+                        ("DLC", Act::Dlc(id.clone())), ("Sync cloud saves", Act::Sync(id.clone())), ("Desktop shortcut", Act::Shortcut(id.clone())), ("Update", Act::Update(id.clone())), ("Verify files", Act::Verify(id.clone())), ("Uninstall", Act::Remove(id.clone()))] {
                         if ui.add_sized([130.0, 24.0], egui::Button::new(text).frame(false)).clicked() { act = Some(a); self.menu = None; }
                     }
                 }));
@@ -452,8 +456,30 @@ impl App {
                 if ui.add(pill("Browse", false)).clicked() { self.browse(); }
                 ui.label(&self.folder);
             }); });
+            section(&mut c[0], "LAUNCHER UPDATES", &mut |ui| {
+                ui.label(format!("Build {}", more::BUILD.unwrap_or("local")));
+                ui.horizontal(|ui| {
+                    if ui.add(pill("Check for updates", false)).clicked() && self.update_rx.is_none() {
+                        let (tx, rx) = mpsc::channel();
+                        let ctx = ui.ctx().clone();
+                        std::thread::spawn(move || { let _ = tx.send(more::check_update()); ctx.request_repaint(); });
+                        self.update_rx = Some(rx);
+                        self.update_note = "Checking…".into();
+                    }
+                    if self.update_note.starts_with("Update available") && ui.add(pill("Download", true)).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(more::RELEASES));
+                    }
+                });
+                ui.label(&self.update_note);
+            });
             section(&mut c[1], "ACCOUNT", &mut |ui| {
+                if let Some((name, _)) = more::current() { ui.label(format!("Signed in as {name}")); }
+                for (name, id) in more::saved() {
+                    if ui.add(pill(&format!("Switch to {name}"), false)).clicked() { self.switch_account(Some(&id), ui.ctx()); }
+                }
+                if ui.add(pill("Add another account", false)).clicked() { self.switch_account(None, ui.ctx()); }
                 if ui.add(pill("Sign out", false)).clicked() {
+                    more::forget_current();
                     self.stop();
                     self.download = None;
                     self.run("Sign out", &["auth", "--delete"], "", ui.ctx());
@@ -492,6 +518,19 @@ impl App {
                 });
             }
         }
+    }
+
+    fn switch_account(&mut self, next: Option<&str>, ctx: &egui::Context) {
+        if self.download.is_some() || self.busy > 0 { self.status = "Finish or cancel the current job first.".into(); return; }
+        if let Err(e) = more::switch(next) { self.status = format!("Could not switch account: {e}"); return; }
+        // Save folders are shared by everyone on this PC, so automatic sync goes off.
+        self.sync = false;
+        save("sync.txt", "off");
+        self.games.clear();
+        self.logged_in = false;
+        self.page = Page::Library;
+        self.status = "Account changed. Cloud sync was turned off to protect saves.".into();
+        if next.is_some() { self.reload(ctx); }
     }
 
     fn browse(&mut self) {
@@ -560,6 +599,9 @@ impl App {
             ui.add_space(120.0);
             ui.label(RichText::new("SIGN IN").size(32.0).color(ink()).strong());
             ui.label("Sign in on Epic’s website, then paste the authorizationCode value here.");
+            for (name, id) in more::saved() {
+                if ui.add(pill(&format!("Continue as {name}"), false)).clicked() { self.switch_account(Some(&id), ui.ctx()); }
+            }
             if ui.add(pill("Open Epic sign-in", true)).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab("https://www.epicgames.com/id/login?redirectUrl=https%3A%2F%2Fwww.epicgames.com%2Fid%2Fapi%2Fredirect%3FclientId%3D34a02cf8f4414e29b15921876da36f9a%26responseType%3Dcode"));
             }
@@ -579,6 +621,10 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive(ctx);
+        if let Some(note) = self.update_rx.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.update_note = note;
+            self.update_rx = None;
+        }
         if !self.loading && self.logged_in {
             if let Some(id) = self.pending.take() { self.act(Act::Play(id, false), ctx); }
         }
@@ -643,6 +689,26 @@ impl eframe::App for App {
                     });
                 });
             if open { self.opts = Some((id, args, env)); }
+        }
+        if let Some(id) = self.dlc.clone() {
+            let mut open = true;
+            egui::Window::new("DLC").collapsible(false).open(&mut open).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                let list = self.games.iter().find(|g| g.id == id).map(|g| g.dlcs.clone()).unwrap_or_default();
+                if list.is_empty() { ui.label("You own no DLC for this game."); }
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| for (app, title, have) in list {
+                    ui.horizontal(|ui| {
+                        if ui.add(pill(if have { "Remove" } else { "Install" }, !have)).clicked() {
+                            if have {
+                                self.run("Uninstall", &["-y", "uninstall", &app], "", ctx);
+                            } else {
+                                self.start(app.clone(), &["-y", "install", &app], "", ctx);
+                            }
+                        }
+                        ui.label(title);
+                    });
+                });
+            });
+            if !open { self.dlc = None; }
         }
         fx::splash(ctx);
         let hand = ctx.output(|o| o.cursor_icon == egui::CursorIcon::PointingHand);
