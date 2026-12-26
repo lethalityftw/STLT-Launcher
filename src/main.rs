@@ -161,7 +161,7 @@ impl App {
                     match kind {
                         0 => { p.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], s);
                                p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], s); }
-                        1 => p.rect_stroke(Rect::from_center_size(c, vec2(10.0, 10.0)), 1.0, s),
+                        1 => { p.rect_stroke(Rect::from_center_size(c, vec2(10.0, 10.0)), 1.0, s); }
                         _ => { p.hline(c.x - 5.0..=c.x + 5.0, c.y, s); }
                     }
                     if hit.clicked() {
