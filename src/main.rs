@@ -100,11 +100,11 @@ impl App {
             }
             Act::Install(id) => {
                 let _ = fs::write(backend::data_dir().join("folder.txt"), &self.folder);
-                let args = ["-y", "install", id.as_str(), "--base-path", self.folder.as_str()];
+                let args = ["-y", "install", id.as_str(), "--skip-sdl", "--base-path", self.folder.as_str()];
                 self.start(id.clone(), &args.map(String::from), ctx);
             }
             Act::Update(id) => {
-                let args = ["-y", "update", id.as_str()].map(String::from);
+                let args = ["-y", "update", id.as_str(), "--skip-sdl"].map(String::from);
                 self.start(id, &args, ctx);
             }
             Act::Verify(id) => { self.status = "Verifying files…".into();
