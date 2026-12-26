@@ -14,3 +14,5 @@ Source: "target\release\stlt-launcher.exe"; DestDir: "{app}"
 [Icons]
 Name: "{autoprograms}\STLT Launcher"; Filename: "{app}\stlt-launcher.exe"
 Name: "{autodesktop}\STLT Launcher"; Filename: "{app}\stlt-launcher.exe"
+[Run]
+Filename: "{app}\stlt-launcher.exe"; Flags: nowait; Check: WizardSilent

@@ -466,8 +466,22 @@ impl App {
                         self.update_rx = Some(rx);
                         self.update_note = "Checking…".into();
                     }
-                    if self.update_note.starts_with("Update available") && ui.add(pill("Download", true)).clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(more::RELEASES));
+                    if self.update_note.starts_with("Update available") && ui.add(pill("Update now", true)).clicked() {
+                        if !more::installed_copy() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(more::RELEASES)); // portable copy
+                        } else if self.download.is_some() || self.busy > 0 {
+                            self.status = "Finish or cancel the current job first.".into();
+                        } else {
+                            let (tx, rx) = mpsc::channel();
+                            let ctx = ui.ctx().clone();
+                            std::thread::spawn(move || {
+                                let note = match more::install_update() { Ok(()) => "restart".to_string(), Err(e) => format!("Update failed: {e}") };
+                                let _ = tx.send(note);
+                                ctx.request_repaint();
+                            });
+                            self.update_rx = Some(rx);
+                            self.update_note = "Downloading update…".into();
+                        }
                     }
                 });
                 ui.label(&self.update_note);
@@ -622,6 +636,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive(ctx);
         if let Some(note) = self.update_rx.as_ref().and_then(|r| r.try_recv().ok()) {
+            if note == "restart" { ctx.send_viewport_cmd(Cmd::Close); }
             self.update_note = note;
             self.update_rx = None;
         }

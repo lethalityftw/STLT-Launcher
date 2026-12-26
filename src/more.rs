@@ -63,3 +63,33 @@ pub fn check_update() -> String {
         _ => "Could not compare versions.".into(),
     }
 }
+
+/// True when this copy was put there by the installer, so it can be replaced in place.
+pub fn installed_copy() -> bool {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("unins000.exe").is_file())).unwrap_or(false)
+}
+
+/// Downloads the newest installer, checks it against GitHub's SHA-256 and starts it silently.
+pub fn install_update() -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let get = |url: &str| ureq::get(url).set("User-Agent", "STLT-Launcher")
+        .timeout(std::time::Duration::from_secs(180)).call().map_err(|e| e.to_string());
+    let text = get("https://api.github.com/repos/lethalityftw/STLT-Launcher/releases/latest")?
+        .into_string().map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let asset = v["assets"].as_array().and_then(|a| a.iter().find(|a| a["name"] == "STLT-Launcher-Setup.exe"))
+        .ok_or("The release has no installer.")?;
+    let url = asset["browser_download_url"].as_str()
+        .filter(|u| u.starts_with("https://github.com/lethalityftw/STLT-Launcher/releases/download/"))
+        .ok_or("Unexpected download address.")?;
+    let expected = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).ok_or("The release has no checksum.")?;
+    let mut data = Vec::new();
+    get(url)?.into_reader().take(200_000_000).read_to_end(&mut data).map_err(|e| e.to_string())?;
+    let actual: String = Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
+    if !actual.eq_ignore_ascii_case(expected) { return Err("The download did not match its checksum.".into()); }
+    let file = std::env::temp_dir().join("STLT-Launcher-Update.exe");
+    fs::write(&file, &data).map_err(|e| e.to_string())?;
+    std::process::Command::new(file).args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"])
+        .spawn().map(|_| ()).map_err(|e| e.to_string())
+}
