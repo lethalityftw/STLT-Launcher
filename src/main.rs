@@ -223,9 +223,6 @@ impl eframe::App for App {
                 }
                 ui.separator();
                 if ui.button("Refresh").clicked() { self.reload(ctx); }
-                if ui.button("Import Epic installs").clicked() {
-                    self.run("Import", &["-y", "egl-sync"], ctx);
-                }
                 if ui.button("Sign out").clicked() {
                     self.run("Sign out", &["auth", "--delete"], ctx);
                     self.games.clear();
