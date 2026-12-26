@@ -27,3 +27,4 @@ cargo build --release
 
 ## Credits and license
 Sign-in, downloads and launching use [Legendary](https://github.com/legendary-gl/legendary) (GPL-3.0). STLT Launcher is licensed under GPL-3.0; see `LICENSE`.
+<!-- update test 2 -->
