@@ -1,7 +1,7 @@
 name: build
 on: [push, workflow_dispatch]
 permissions:
-  contents: read
+  contents: write
 jobs:
   windows:
     runs-on: windows-latest
@@ -11,6 +11,8 @@ jobs:
           curl.exe -fL -o legendary.exe https://github.com/legendary-gl/legendary/releases/download/0.21.1/legendary_windows_x64.exe
           if ((Get-FileHash legendary.exe).Hash -ne '6be77857dc0a6dd33ea7442ce8b5291944ec6da53757f81ca95b57ce794baf5b') { throw 'legendary.exe hash mismatch' }
       - run: cargo build --release
+        env:
+          STLT_BUILD: ${{ github.run_number }}
       - run: choco install innosetup --version=6.3.3 --allow-downgrade -y
       - run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss'
       - uses: actions/upload-artifact@v4
@@ -19,3 +21,6 @@ jobs:
           path: |
             dist/STLT-Launcher-Setup.exe
             target/release/stlt-launcher.exe
+      - run: gh release create "build-$env:GITHUB_RUN_NUMBER" dist/STLT-Launcher-Setup.exe target/release/stlt-launcher.exe --title "Build $env:GITHUB_RUN_NUMBER" --notes "STLT Launcher by tensu"
+        env:
+          GH_TOKEN: ${{ github.token }}
