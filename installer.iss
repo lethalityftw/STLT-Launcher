@@ -1,0 +1,13 @@
+[Setup]
+AppName=STLT Launcher
+AppVersion=0.1.0
+AppPublisher=tensu
+DefaultDirName={autopf}\STLT Launcher
+PrivilegesRequired=lowest
+OutputDir=dist
+OutputBaseFilename=STLT-Launcher-Setup
+[Files]
+Source: "target\release\stlt-launcher.exe"; DestDir: "{app}"
+[Icons]
+Name: "{autoprograms}\STLT Launcher"; Filename: "{app}\stlt-launcher.exe"
+Name: "{autodesktop}\STLT Launcher"; Filename: "{app}\stlt-launcher.exe"
