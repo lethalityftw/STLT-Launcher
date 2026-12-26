@@ -1,0 +1,9 @@
+target/
+dist/
+legendary.exe
+user.json
+config.ini
+*.log
+log.txt
+.env
+*.zip
