@@ -1,0 +1,17 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: curl.exe -fL -o legendary.exe https://github.com/legendary-gl/legendary/releases/latest/download/legendary.exe
+      - run: cargo build --release
+      - run: choco install innosetup --version=6.3.3 --allow-downgrade -y
+      - run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: STLT-Launcher
+          path: |
+            dist/STLT-Launcher-Setup.exe
+            target/release/stlt-launcher.exe
