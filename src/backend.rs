@@ -21,11 +21,13 @@ pub fn data_dir() -> PathBuf {
     d
 }
 
+static HELPERS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
 fn command(args: &[&str]) -> Command {
     let exe = data_dir().join("legendary.exe");
-    if fs::metadata(&exe).map(|m| m.len()).unwrap_or(0) != LEGENDARY.len() as u64 {
-        let _ = fs::write(&exe, LEGENDARY);
-    }
+    static EXTRACT: std::sync::Once = std::sync::Once::new();
+    // Compare contents, not just size, so a swapped file is replaced at startup.
+    EXTRACT.call_once(|| if fs::read(&exe).ok().as_deref() != Some(LEGENDARY) { let _ = fs::write(&exe, LEGENDARY); });
     let mut c = Command::new(exe);
     c.args(args).stdin(Stdio::null());
     #[cfg(windows)]
@@ -37,9 +39,62 @@ fn command(args: &[&str]) -> Command {
 }
 
 fn json(args: &[&str]) -> Result<Vec<Value>, String> {
-    let o = command(args).output().map_err(|e| e.to_string())?;
-    serde_json::from_slice(&o.stdout)
-        .map_err(|_| String::from_utf8_lossy(&o.stderr).into_owned())
+    let child = command(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    let pid = child.id();
+    if let Ok(mut h) = HELPERS.lock() { h.push(pid); }
+    let o = child.wait_with_output();
+    if let Ok(mut h) = HELPERS.lock() { h.retain(|p| *p != pid); }
+    let o = o.map_err(|e| e.to_string())?;
+    serde_json::from_slice(&o.stdout).map_err(|_| redact(&String::from_utf8_lossy(&o.stderr)))
+}
+
+/// Stops library queries still running when the launcher closes.
+pub fn kill_helpers() {
+    let pids = HELPERS.lock().map(|h| h.clone()).unwrap_or_default();
+    for pid in pids { kill_tree(pid); }
+}
+
+/// Hides token-like strings and account lines before anything is shown or saved.
+fn redact(text: &str) -> String {
+    text.lines().filter(|l| !l.to_lowercase().contains("logged in as")).map(|l| l.split(' ')
+        .map(|w| if w.len() >= 32 && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) { "[hidden]" } else { w })
+        .collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n")
+}
+
+/// Starts a game. Legendary exits once the game is running, so nothing of ours has to stay.
+pub fn launch(id: &str, offline: bool, extra: &str, env: &str, tx: Sender<Msg>, ctx: Context) {
+    let fail = |log: String| Msg::Done { what: "Launch".into(), ok: false, log };
+    // Legendary starts games through cmd.exe on Windows, so shell characters are refused.
+    if extra.contains(|c| "&|<>^%!()\"\r\n".contains(c)) {
+        let _ = tx.send(fail("Launch options cannot contain & | < > ^ % ! ( ) or quotes.".into()));
+        return;
+    }
+    let mut args = vec!["launch", id];
+    if offline { args.push("--offline"); }
+    args.extend(extra.split_whitespace());
+    let path = data_dir().join("launch.log");
+    let mut c = command(&args);
+    for (k, v) in env.split(';').filter_map(|p| p.split_once('=')) {
+        let k = k.trim();
+        if !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { c.env(k, v.trim()); }
+    }
+    // A file instead of a pipe: the game can never keep a handle of ours open.
+    match fs::File::create(&path) { Ok(f) => { c.stdout(Stdio::null()).stderr(f); } Err(e) => { let _ = tx.send(fail(e.to_string())); return; } }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000 | 0x0000_0200); // no window, own process group
+    }
+    let mut child = match c.spawn() { Ok(c) => c, Err(e) => { let _ = tx.send(fail(e.to_string())); return; } };
+    thread::spawn(move || {
+        let exited = child.wait().map(|s| s.success()).unwrap_or(false);
+        let text = redact(&String::from_utf8_lossy(&fs::read(&path).unwrap_or_default()));
+        let ok = exited && !text.contains("ERROR");
+        let log = text.lines().rev().find(|l| l.contains("ERROR")).or(text.lines().last()).unwrap_or("").to_string();
+        let _ = if ok { fs::remove_file(&path) } else { fs::write(&path, &text) };
+        let _ = tx.send(Msg::Done { what: "Launch".into(), ok, log });
+        ctx.request_repaint();
+    });
 }
 
 pub fn refresh(tx: Sender<Msg>, ctx: Context) {
@@ -52,7 +107,7 @@ pub fn refresh(tx: Sender<Msg>, ctx: Context) {
                 let cover = g["metadata"]["keyImages"].as_array()
                     .and_then(|a| a.iter().find(|i| i["type"] == "DieselGameBoxTall"))
                     .and_then(|i| i["url"].as_str())
-                    .map(|u| format!("{}?h=400&resize=1", u.replace(' ', "%20")))
+                    .map(|u| format!("{}?h=360&w=270&resize=1", u.replace(' ', "%20")))
                     .unwrap_or_default();
                 Game { installed: installed.contains(&id), cover,
                        title: g["app_title"].as_str().unwrap_or(&id).to_string(), id }
@@ -88,10 +143,15 @@ pub fn run(what: &str, args: &[&str], input: &str, tx: Sender<Msg>, ctx: Context
         let mut log = String::new();
         for line in BufReader::new(err).split(b'\n').map_while(Result::ok) {
             let line = String::from_utf8_lossy(&line).trim().to_string();
-            if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(data_dir().join("log.txt")) {
-                let _ = std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes());
+            // Only problems are saved, redacted, and the file is capped at about 1 MB.
+            if line.contains("ERROR") || line.contains("CRITICAL") {
+                let p = data_dir().join("log.txt");
+                if fs::metadata(&p).map(|m| m.len()).unwrap_or(0) > 1_000_000 { let _ = fs::remove_file(&p); }
+                if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(p) {
+                    let _ = std::io::Write::write_all(&mut f, format!("{}\n", redact(&line)).as_bytes());
+                }
             }
-            if line.contains("ERROR") || line.contains("CRITICAL") { log = line.clone(); }
+            if line.contains("ERROR") || line.contains("CRITICAL") { log = redact(&line); }
             let _ = tx.send(Msg::Line(line));
             ctx.request_repaint();
         }

@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod backend;
+mod fx;
 use backend::{Game, Msg};
 use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Sense, Stroke, ViewportCommand as Cmd};
 use std::{fs, sync::mpsc};
@@ -14,8 +15,10 @@ const W: Color32 = Color32::WHITE;
 enum Page { Library, Favorites, Downloads, Settings }
 #[derive(PartialEq, Clone, Copy)]
 enum Sort { Recent, Az, Za }
-enum Act { Play(String, bool), Ask(String), Update(String), Verify(String), Remove(String), Fav(String) }
-struct Download { id: String, pid: u32, progress: f32, speed: String, eta: String }
+enum Act { Play(String, bool), Ask(String), Update(String), Verify(String), Remove(String), Fav(String), Options(String) }
+#[derive(Default)]
+struct Download { id: String, pid: Option<u32>, args: Vec<String>, input: String, progress: f32, eta: String,
+    size: f32, install: f32, got: f32, written: f32, net: Vec<f32>, disk: Vec<f32> }
 
 struct App {
     tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg>,
@@ -23,7 +26,9 @@ struct App {
     page: Page, sort: Sort, only_installed: bool, menu: Option<String>,
     search: String, code: String, folder: String, status: String,
     logged_in: bool, loading: bool, download: Option<Download>,
+    snow: u8, accent: usize, sounds: bool, ignore: u32, toast: f64, shown: String,
     install: Option<String>, high: bool, epic: bool, remove: Option<String>,
+    close: bool, workers: u8, busy: u32, opts: Option<(String, String, String)>,
 }
 
 fn read(f: &str) -> String { fs::read_to_string(backend::data_dir().join(f)).unwrap_or_default() }
@@ -49,11 +54,13 @@ impl App {
             f.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "segoe".into());
             ctx.set_fonts(f);
         }
+        fx::bold_font(ctx);
         let mut v = egui::Visuals::dark();
         v.panel_fill = BG;
         v.window_fill = CARD;
         v.extreme_bg_color = CARD;
         v.selection.bg_fill = Color32::from_gray(90);
+        v.interact_cursor = Some(egui::CursorIcon::PointingHand);
         ctx.set_visuals(v);
         ctx.style_mut(|s| {
             s.spacing.button_padding = vec2(12.0, 6.0);
@@ -69,11 +76,15 @@ impl App {
             folder: if folder.is_empty() { "C:\\Games".into() } else { folder },
             search: String::new(), code: String::new(), status: String::new(),
             logged_in: false, loading: true, download: None,
+            snow: read("snow.txt").parse().unwrap_or(1), accent: read("accent.txt").parse().unwrap_or(7),
+            sounds: read("sounds.txt") != "off", ignore: 0, toast: 0.0, shown: String::new(),
             install: None, high: false, epic: false, remove: None,
+            close: read("close.txt") != "off", workers: read("workers.txt").parse().unwrap_or(0), busy: 0, opts: None,
         }
     }
 
-    fn run(&self, what: &str, args: &[&str], input: &str, ctx: &egui::Context) -> Option<u32> {
+    fn run(&mut self, what: &str, args: &[&str], input: &str, ctx: &egui::Context) -> Option<u32> {
+        if what != "Download" { self.busy += 1; }
         backend::run(what, args, input, self.tx.clone(), ctx.clone())
     }
 
@@ -87,16 +98,28 @@ impl App {
             match msg {
                 Msg::Library(g) => { self.logged_in = !g.is_empty(); self.games = g; self.loading = false; }
                 Msg::Line(l) => if let Some(d) = &mut self.download {
-                    let after = |k: &str| l.split(k).nth(1).map(str::trim);
-                    if let Some(p) = after("Progress:") {
-                        d.progress = p.split('%').next().and_then(|x| x.parse::<f32>().ok()).unwrap_or(0.0) / 100.0;
-                        d.eta = after("ETA:").unwrap_or("").into();
+                    let num = |k: &str| l.split(k).nth(1).and_then(|x| x.split_whitespace().next())
+                        .and_then(|x| x.trim_end_matches('%').parse::<f32>().ok());
+                    if let Some(p) = l.split("Progress:").nth(1).and_then(|x| x.split('%').next()?.trim().parse::<f32>().ok()) {
+                        d.progress = p / 100.0;
+                        d.eta = l.split("ETA:").nth(1).unwrap_or("").trim().into();
                     }
-                    if let Some(s) = after("+ Download\t-").or_else(|| after("+ Download -")) {
-                        d.speed = s.split("(raw)").next().unwrap_or("").trim().replace("MiB/s", "MB/s");
-                    }
+                    if let Some(x) = num("Download size:") { d.size = x; }
+                    if let Some(x) = num("Install size:") { d.install = x; }
+                    if let Some(x) = num("Downloaded:") { d.got = x; }
+                    if let Some(x) = num("Written:") { d.written = x; }
+                    if let Some(x) = num("+ Download\t-") { d.net.push(x * 1.048576); if d.net.len() > 90 { d.net.remove(0); } }
+                    if let Some(x) = num("+ Disk\t-") { d.disk.push(x * 1.048576); if d.disk.len() > 90 { d.disk.remove(0); } }
                 },
                 Msg::Done { what, ok, log } => {
+                    if what == "Download" && self.ignore > 0 { self.ignore -= 1; continue; }
+                    if what != "Download" && what != "Launch" && what != "Loading library" { self.busy = self.busy.saturating_sub(1); }
+                    if what == "Launch" {
+                        if !ok { ctx.send_viewport_cmd(Cmd::Minimized(false)); }
+                        // Never close over a download, uninstall or verify.
+                        else if self.close && self.download.is_none() && self.busy == 0 { ctx.send_viewport_cmd(Cmd::Close); }
+                        else { ctx.send_viewport_cmd(Cmd::Minimized(true)); ctx.forget_all_images(); }
+                    }
                     self.status = if ok { format!("{what}: done") } else { format!("{what} failed. {log}") };
                     if what == "Download" { self.download = None; }
                     if what == "Loading library" { self.loading = false; }
@@ -108,22 +131,44 @@ impl App {
 
     fn start(&mut self, id: String, args: &[&str], input: &str, ctx: &egui::Context) {
         if self.download.is_some() { self.status = "Another download is running.".into(); return; }
-        if let Some(pid) = self.run("Download", args, input, ctx) {
-            self.download = Some(Download { id, pid, progress: 0.0, speed: "…".into(), eta: "calculating".into() });
-            self.page = Page::Downloads;
+        let mut args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        if self.workers > 0 { args.extend(["--max-workers".into(), self.workers.to_string()]); }
+        self.download = Some(Download { id, args, input: input.into(), ..Default::default() });
+        self.resume(ctx);
+        self.page = Page::Downloads;
+    }
+
+    fn resume(&mut self, ctx: &egui::Context) {
+        let Some(d) = &self.download else { return };
+        let (owned, input) = (d.args.clone(), d.input.clone());
+        let args: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let pid = self.run("Download", &args, &input, ctx);
+        if let Some(d) = &mut self.download { d.pid = pid; }
+    }
+
+    fn stop(&mut self) {
+        if let Some(pid) = self.download.as_mut().and_then(|d| d.pid.take()) {
+            self.ignore += 1;
+            backend::kill_tree(pid);
         }
     }
 
     fn act(&mut self, a: Act, ctx: &egui::Context) {
         match a {
             Act::Play(id, offline) => {
-                let mut args = vec!["launch", id.as_str()];
-                if offline { args.push("--offline"); }
-                self.run("Launch", &args, "", ctx);
+                let all: serde_json::Value = serde_json::from_str(&read("launch.json")).unwrap_or_default();
+                let get = |k: &str| all[id.as_str()][k].as_str().unwrap_or("").to_string();
+                backend::launch(&id, offline, &get("args"), &get("env"), self.tx.clone(), ctx.clone());
+                self.status = "Starting game…".into();
                 self.recent.retain(|x| x != &id);
                 self.recent.insert(0, id);
                 save("recent.txt", &self.recent.join("\n"));
-                ctx.send_viewport_cmd(Cmd::Minimized(true));
+            }
+            Act::Options(id) => {
+                let all: serde_json::Value = serde_json::from_str(&read("launch.json")).unwrap_or_default();
+                let get = |k: &str| all[id.as_str()][k].as_str().unwrap_or("").to_string();
+                let (a, e) = (get("args"), get("env"));
+                self.opts = Some((id, a, e));
             }
             Act::Ask(id) => { self.install = Some(id); self.high = false; self.epic = false; }
             Act::Update(id) => self.start(id.clone(), &["-y", "update", &id, "--skip-sdl"], "", ctx),
@@ -143,10 +188,12 @@ impl App {
         if drag.drag_started() { ctx.send_viewport_cmd(Cmd::StartDrag); }
         if drag.double_clicked() { ctx.send_viewport_cmd(Cmd::Maximized(!max)); }
         ui.horizontal_centered(|ui| {
-            ui.label(RichText::new("STLT LAUNCHER").size(14.0).color(W).strong());
+            ui.add(egui::Image::new(egui::include_image!("../assets/icon.png")).fit_to_exact_size(vec2(24.0, 24.0)));
+            ui.label(fx::bold("STLT", 15.0, W));
+            ui.label(fx::bold("LAUNCHER", 15.0, DIM));
             ui.add_space(20.0);
             for (p, name) in [(Page::Library, "LIBRARY"), (Page::Favorites, "FAVORITES"),
-                              (Page::Downloads, "DOWNLOADS"), (Page::Settings, "SETTINGS")] {
+                              (Page::Settings, "SETTINGS")] {
                 let color = if self.page == p { W } else { DIM };
                 let r = ui.add(egui::Button::new(RichText::new(name).size(12.0).color(color)).frame(false));
                 if r.clicked() { self.page = p; }
@@ -157,6 +204,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 for kind in 0..3 {
                     let (r, hit) = ui.allocate_exact_size(vec2(36.0, 32.0), Sense::click());
+                    let hit = hit.on_hover_cursor(egui::CursorIcon::PointingHand);
                     let (c, s, p) = (r.center(), Stroke::new(1.2, if hit.hovered() { W } else { DIM }), ui.painter());
                     match kind {
                         0 => { p.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], s);
@@ -168,9 +216,7 @@ impl App {
                         ctx.send_viewport_cmd(match kind { 0 => Cmd::Close, 1 => Cmd::Maximized(!max), _ => Cmd::Minimized(true) });
                     }
                 }
-                ui.label(RichText::new("by tensu").size(12.0).color(DIM));
-                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("🔍 Search library")
-                    .desired_width(160.0).margin(vec2(12.0, 6.0)));
+                fx::search(ui, &mut self.search);
             });
         });
     }
@@ -180,14 +226,14 @@ impl App {
         let mut open = None;
         ui.horizontal(|ui| {
             let title = if self.page == Page::Favorites { "FAVORITES" } else { "LIBRARY" };
-            ui.label(RichText::new(title).size(32.0).color(W).strong());
+            ui.label(fx::bold(title, 32.0, W));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button("☰ Filter and sort", |ui| {
                     ui.radio_value(&mut self.sort, Sort::Recent, "Recently played");
                     ui.radio_value(&mut self.sort, Sort::Az, "Alphabetical A-Z");
                     ui.radio_value(&mut self.sort, Sort::Za, "Alphabetical Z-A");
                 });
-                if ui.add(pill("✔", self.only_installed)).on_hover_text("Installed").clicked() {
+                if fx::eye(ui, self.only_installed).on_hover_text("Installed only").clicked() {
                     self.only_installed = !self.only_installed;
                 }
                 if ui.add(pill("⟳", false)).on_hover_text("Refresh library").clicked() { self.reload(ui.ctx()); }
@@ -211,17 +257,19 @@ impl App {
                     let (r, _) = ui.allocate_exact_size(vec2(180.0, 240.0), Sense::hover());
                     if !ui.is_rect_visible(r) { continue; }
                     ui.painter().rect_filled(r, 10.0, CARD);
-                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, &g.title, egui::FontId::proportional(13.0), DIM);
+                    let text = ui.painter().layout(g.title.clone(), egui::FontId::proportional(13.0), DIM, 160.0);
+                    ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).galley(r.center() - text.size() / 2.0, text, DIM);
                     if !g.cover.is_empty() { egui::Image::new(g.cover.as_str()).rounding(10.0).paint_at(ui, r); }
                     if !(ui.rect_contains_pointer(r) || self.menu.as_ref() == Some(&g.id)) { continue; }
                     ui.painter().rect_filled(r, 10.0, Color32::from_black_alpha(120));
                     let fav = self.favs.contains(&g.id);
+                    let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt(&g.id).max_rect(r));
                     let at = |x: f32, y: f32, w: f32| Rect::from_min_size(pos2(r.left() + x, r.top() + y), vec2(w, 34.0));
                     if ui.put(at(10.0, 10.0, 36.0), pill("❤", fav)).clicked() { act = Some(Act::Fav(g.id.clone())); }
                     if g.installed {
                         ui.put(at(134.0, 10.0, 36.0), |ui: &mut egui::Ui| {
                             let m = ui.menu_button("…", |ui| {
-                                for (text, a) in [("Play offline", Act::Play(g.id.clone(), true)),
+                                for (text, a) in [("Play offline", Act::Play(g.id.clone(), true)), ("Launch options", Act::Options(g.id.clone())),
                                     ("Update", Act::Update(g.id.clone())), ("Verify files", Act::Verify(g.id.clone())),
                                     ("Uninstall", Act::Remove(g.id.clone()))] {
                                     if ui.button(text).clicked() { act = Some(a); ui.close_menu(); }
@@ -242,31 +290,90 @@ impl App {
     }
 
     fn downloads(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("DOWNLOADS").size(32.0).color(W).strong());
+        ui.label(fx::bold("DOWNLOADS", 32.0, W));
+        let accent = fx::ACCENTS[self.accent % 8];
+        let (mut toggle, mut cancel) = (false, false);
+        let Some(d) = &self.download else { card().show(ui, |ui| { ui.set_width(ui.available_width()); ui.label("Nothing downloading."); }); return; };
+        let game = self.games.iter().find(|g| g.id == d.id);
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let Some(d) = &self.download else { ui.label("Nothing downloading."); return; };
-            let title = self.games.iter().find(|g| g.id == d.id).map_or(&d.id, |g| &g.title);
-            ui.label(RichText::new(title).size(18.0).color(W));
-            ui.label(format!("{}   ·   time left {}   ·   {:.1}%", d.speed, d.eta, d.progress * 100.0));
-            ui.add(egui::ProgressBar::new(d.progress).fill(W));
-            if ui.add(pill("Pause", false)).clicked() { backend::kill_tree(d.pid); }
+            ui.horizontal(|ui| {
+                if let Some(g) = game { ui.add(egui::Image::new(g.cover.as_str()).rounding(8.0).fit_to_exact_size(vec2(96.0, 128.0))); }
+                ui.vertical(|ui| {
+                    ui.label(fx::bold(game.map_or(&d.id, |g| &g.title), 18.0, W));
+                    ui.add(egui::ProgressBar::new(d.progress).fill(accent));
+                    let state = if d.pid.is_some() { "Downloading" } else { "Paused" };
+                    ui.label(format!("{state}  {:.0}%   time left {}", d.progress * 100.0, d.eta));
+                    ui.label(format!("Downloaded {:.1} / {:.1} GB     Written {:.1} / {:.1} GB",
+                        d.got / 953.7, d.size / 953.7, d.written / 953.7, d.install / 953.7));
+                    ui.horizontal(|ui| {
+                        toggle = ui.add(pill(if d.pid.is_some() { "Pause" } else { "Resume" }, false)).clicked();
+                        cancel = ui.add(pill("Cancel", false)).clicked();
+                    });
+                });
+            });
         });
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            fx::graph(ui, "Download", &d.net, accent);
+            fx::graph(ui, "Write", &d.disk, fx::ACCENTS[4]);
+        });
+        if cancel { self.stop(); self.download = None; }
+        if toggle { if self.download.as_ref().is_some_and(|d| d.pid.is_some()) { self.stop(); } else { self.resume(ui.ctx()); } }
     }
 
     fn settings(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("SETTINGS").size(32.0).color(W).strong());
-        card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label("Default install folder");
-            ui.label(RichText::new(&self.folder).color(W));
-            if ui.add(pill("Browse", false)).clicked() { self.browse(); }
-            ui.separator();
-            if ui.add(pill("Sign out", false)).clicked() {
-                self.run("Sign out", &["auth", "--delete"], "", ui.ctx());
-                self.games.clear();
-                self.logged_in = false;
-            }
+        ui.label(fx::bold("SETTINGS", 32.0, W));
+        let accent = fx::ACCENTS[self.accent % 8];
+        let section = |ui: &mut egui::Ui, name: &str, body: &mut dyn FnMut(&mut egui::Ui)| {
+            ui.label(RichText::new(name).size(11.0).color(DIM));
+            card().show(ui, |ui| { ui.set_width(ui.available_width()); body(ui); });
+        };
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            section(ui, "ACCENT COLOUR", &mut |ui| { ui.horizontal(|ui| {
+                for (i, c) in fx::ACCENTS.iter().enumerate() {
+                    if fx::swatch(ui, *c, self.accent == i).clicked() { self.accent = i; save("accent.txt", &i.to_string()); }
+                }
+            }); });
+            section(ui, "SOUNDS", &mut |ui| { ui.horizontal(|ui| {
+                if fx::switch(ui, self.sounds, accent).clicked() {
+                    self.sounds = !self.sounds;
+                    save("sounds.txt", if self.sounds { "on" } else { "off" });
+                }
+                ui.label("Click sounds for tabs and buttons");
+            }); });
+            section(ui, "SNOWFALL", &mut |ui| { ui.horizontal(|ui| {
+                for (i, name) in ["Off", "Slow", "Fast"].iter().enumerate() {
+                    if ui.add(pill(name, self.snow == i as u8)).clicked() { self.snow = i as u8; save("snow.txt", &i.to_string()); }
+                }
+            }); });
+            section(ui, "WHEN A GAME STARTS", &mut |ui| { ui.horizontal(|ui| {
+                if fx::switch(ui, self.close, accent).clicked() {
+                    self.close = !self.close;
+                    save("close.txt", if self.close { "on" } else { "off" });
+                }
+                ui.label("Close the launcher completely");
+            }); });
+            section(ui, "DOWNLOAD WORKERS", &mut |ui| { ui.horizontal(|ui| {
+                for n in [0u8, 4, 8, 16, 32] {
+                    let name = if n == 0 { "Auto".to_string() } else { n.to_string() };
+                    if ui.add(pill(&name, self.workers == n)).clicked() { self.workers = n; save("workers.txt", &n.to_string()); }
+                }
+            }); });
+            section(ui, "INSTALL FOLDER", &mut |ui| { ui.horizontal(|ui| {
+                if ui.add(pill("Browse", false)).clicked() { self.browse(); }
+                ui.label(&self.folder);
+            }); });
+            section(ui, "ACCOUNT", &mut |ui| {
+                if ui.add(pill("Sign out", false)).clicked() {
+                    self.stop();
+                    self.download = None;
+                    self.run("Sign out", &["auth", "--delete"], "", ui.ctx());
+                    self.games.clear();
+                    self.logged_in = false;
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| ui.label(RichText::new("by tensu").color(DIM)));
         });
     }
 
@@ -325,7 +432,7 @@ impl App {
             ui.label(RichText::new("SIGN IN").size(32.0).color(W).strong());
             ui.label("Sign in on Epic’s website, then paste the authorizationCode value here.");
             if ui.add(pill("Open Epic sign-in", true)).clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab("https://legendary.gl/epiclogin"));
+                ui.ctx().open_url(egui::OpenUrl::new_tab("https://www.epicgames.com/id/login?redirectUrl=https%3A%2F%2Fwww.epicgames.com%2Fid%2Fapi%2Fredirect%3FclientId%3D34a02cf8f4414e29b15921876da36f9a%26responseType%3Dcode"));
             }
             ui.add(egui::TextEdit::singleline(&mut self.code).password(true).hint_text("Authorization code"));
             if ui.add(pill("Sign in", false)).clicked() {
@@ -346,24 +453,28 @@ impl eframe::App for App {
         let side = egui::Margin::symmetric(24.0, 0.0);
         egui::TopBottomPanel::top("nav").exact_height(48.0)
             .frame(egui::Frame::none().fill(BG).inner_margin(side)).show(ctx, |ui| self.top_bar(ui));
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(egui::Label::new(RichText::new(&self.status).color(DIM)).truncate());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let grip = ui.add(egui::Label::new("◢").sense(Sense::drag()));
-                    if grip.drag_started() { ctx.send_viewport_cmd(Cmd::BeginResize(egui::ResizeDirection::SouthEast)); }
-                });
+        let now = ctx.input(|i| i.time);
+        if self.status != self.shown { self.shown = self.status.clone(); self.toast = now + 6.0; }
+        if now < self.toast && !self.status.is_empty() {
+            egui::Area::new("toast".into()).anchor(egui::Align2::RIGHT_BOTTOM, [-24.0, -70.0]).show(ctx, |ui| {
+                card().show(ui, |ui| { ui.set_max_width(420.0); ui.label(&self.status); });
             });
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(self.toast - now));
+        }
+        if let Some(d) = self.download.as_ref().filter(|_| self.logged_in) {
+            let cover = self.games.iter().find(|g| g.id == d.id).map_or("", |g| &g.cover);
+            let text = if d.pid.is_some() { "Downloading" } else { "Paused" };
+            if egui::TopBottomPanel::bottom("strip").exact_height(52.0)
+                .show(ctx, |ui| fx::strip(ui, cover, text, d.progress, fx::ACCENTS[self.accent % 8])).inner { self.page = Page::Downloads; }
+        }
+        egui::Area::new("grip".into()).anchor(egui::Align2::RIGHT_BOTTOM, [-2.0, -2.0]).show(ctx, |ui| {
+            if ui.add(egui::Label::new(RichText::new("◢").color(LINE)).sense(Sense::drag())).drag_started() {
+                ctx.send_viewport_cmd(Cmd::BeginResize(egui::ResizeDirection::SouthEast));
+            }
         });
         let mut act = None;
         egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(28.0)).show(ctx, |ui| {
-            // Still dots, like STLT Utility: no animation, so an idle window costs nothing extra.
-            let area = ui.clip_rect();
-            for i in 1..60 {
-                let f = |k: f32| (i as f32 * k).fract();
-                let p = pos2(area.left() + f(0.618) * area.width(), area.top() + f(0.4142) * area.height());
-                ui.painter().circle_filled(p, 1.0 + f(0.73) * 1.5, Color32::from_white_alpha(50));
-            }
+            fx::snow(ui, self.snow);
             if self.install.is_some() || self.remove.is_some() { ui.disable(); }
             if !self.logged_in {
                 if self.loading { ui.centered_and_justified(|ui| ui.spinner()); } else { self.login(ui); }
@@ -377,17 +488,43 @@ impl eframe::App for App {
         });
         if let Some(a) = act { self.act(a, ctx); }
         self.dialogs(ctx);
+        if let Some((id, mut args, mut env)) = self.opts.take() {
+            let mut open = true;
+            egui::Window::new("Launch options").collapsible(false).resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                    ui.label("Game arguments, e.g. -dx11 -windowed");
+                    ui.text_edit_singleline(&mut args);
+                    ui.label("Variables, e.g. NAME=value;OTHER=value");
+                    ui.text_edit_singleline(&mut env);
+                    ui.horizontal(|ui| {
+                        if ui.add(pill("Save", true)).clicked() {
+                            let mut all: serde_json::Value = serde_json::from_str(&read("launch.json")).unwrap_or_default();
+                            if !all.is_object() { all = serde_json::json!({}); }
+                            all[id.as_str()] = serde_json::json!({ "args": args, "env": env });
+                            save("launch.json", &all.to_string());
+                            open = false;
+                        }
+                        if ui.add(pill("Cancel", false)).clicked() { open = false; }
+                    });
+                });
+            if open { self.opts = Some((id, args, env)); }
+        }
+        fx::splash(ctx);
+        let hand = ctx.output(|o| o.cursor_icon == egui::CursorIcon::PointingHand);
+        if self.sounds && hand && ctx.input(|i| i.pointer.primary_clicked()) { fx::click(); }
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        if let Some(d) = &self.download { backend::kill_tree(d.pid); }
+        self.stop();
+        backend::kill_helpers();
     }
 }
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 780.0])
-            .with_min_inner_size([900.0, 560.0]).with_decorations(false),
+            .with_min_inner_size([900.0, 560.0]).with_decorations(false)
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default()),
         ..Default::default()
     };
     eframe::run_native("STLT Launcher", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
