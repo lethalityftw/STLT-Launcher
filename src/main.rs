@@ -208,7 +208,14 @@ impl App {
             }
             Act::Shortcut(id) => {
                 let title = self.games.iter().find(|g| g.id == id).map_or(id.clone(), |g| g.title.clone());
-                self.status = match extras::shortcut(&id, &title) { Ok(()) => "Shortcut added to your desktop.".into(), Err(e) => e };
+                self.busy += 1;
+                self.status = "Creating shortcut…".into();
+                let (tx, ctx) = (self.tx.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let r = extras::shortcut(&id, &title);
+                    let _ = tx.send(Msg::Done { what: "Desktop shortcut".into(), ok: r.is_ok(), log: r.err().unwrap_or_default() });
+                    ctx.request_repaint();
+                });
             }
             Act::Ask(id) => {
                 self.size = None;
@@ -236,8 +243,11 @@ impl App {
         if drag.double_clicked() { ctx.send_viewport_cmd(Cmd::Maximized(!max)); }
         ui.horizontal_centered(|ui| {
             ui.add(egui::Image::new(egui::include_image!("../assets/icon.png")).tint(ink()).fit_to_exact_size(vec2(24.0, 24.0)));
+            let gap = ui.spacing().item_spacing.x;
+            ui.spacing_mut().item_spacing.x = 5.0;
             ui.label(fx::bold("STLT", 15.0, ink()));
             ui.label(fx::bold("LAUNCHER", 15.0, DIM));
+            ui.spacing_mut().item_spacing.x = gap;
             ui.add_space(20.0);
             for (p, name) in [(Page::Library, "LIBRARY"), (Page::Favorites, "FAVORITES"),
                               (Page::Free, "FREE GAMES"), (Page::Settings, "SETTINGS")] {
@@ -567,7 +577,7 @@ impl eframe::App for App {
         if ctx.style().visuals.override_text_color != Some(ink()) { ctx.style_mut(|s| s.visuals.override_text_color = Some(ink())); }
         let side = egui::Margin::symmetric(24.0, 0.0);
         egui::TopBottomPanel::top("nav").exact_height(48.0)
-            .frame(egui::Frame::none().fill(BG).inner_margin(side)).show(ctx, |ui| self.top_bar(ui));
+            .frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin { left: 12.0, right: 24.0, top: 0.0, bottom: 0.0 })).show(ctx, |ui| self.top_bar(ui));
         let now = ctx.input(|i| i.time);
         if self.status != self.shown { self.shown = self.status.clone(); self.toast = now + 6.0; }
         if now < self.toast && !self.status.is_empty() {

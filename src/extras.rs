@@ -108,10 +108,15 @@ pub fn free_games() -> Result<Vec<Free>, String> {
 pub fn shortcut(id: &str, title: &str) -> Result<(), String> {
     let name: String = title.chars().filter(|c| !"\\/:*?\"<>|".contains(*c)).collect();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let (json, _) = legendary(&["list-installed", "--json"])?;
+    let all: Vec<Value> = serde_json::from_slice(&json).map_err(|e| e.to_string())?;
+    let icon = all.iter().find(|g| g["app_name"] == id)
+        .and_then(|g| Some(Path::new(g["install_path"].as_str()?).join(g["executable"].as_str()?.trim_start_matches(['/', '\\']))))
+        .filter(|p| p.is_file()).unwrap_or_else(|| exe.clone());
     // Values travel as variables, so a game title is never read as script.
-    let script = "$d=[Environment]::GetFolderPath('Desktop'); $s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d ($env:STLT_NAME+'.lnk'))); $s.TargetPath=$env:STLT_EXE; $s.Arguments='--launch '+$env:STLT_ID; $s.Save()";
+    let script = "$d=[Environment]::GetFolderPath('Desktop'); $s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d ($env:STLT_NAME+'.lnk'))); $s.TargetPath=$env:STLT_EXE; $s.Arguments='--launch '+$env:STLT_ID; $s.IconLocation=$env:STLT_ICON+',0'; $s.Save()";
     let mut c = std::process::Command::new("powershell");
-    c.args(["-NoProfile", "-NonInteractive", "-Command", script]).env("STLT_NAME", name).env("STLT_EXE", exe).env("STLT_ID", id);
+    c.args(["-NoProfile", "-NonInteractive", "-Command", script]).env("STLT_NAME", name).env("STLT_EXE", exe).env("STLT_ID", id).env("STLT_ICON", icon);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
