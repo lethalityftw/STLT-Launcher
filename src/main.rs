@@ -31,6 +31,7 @@ struct App {
     install: Option<String>, high: bool, epic: bool, remove: Option<String>,
     sync: bool, size: Option<(String, Result<(u64, u64), String>)>, pending: Option<String>,
     free: Option<Result<Vec<extras::Free>, String>>, checking: bool,
+    covers: std::collections::VecDeque<String>,
     close: bool, workers: u8, busy: u32, opts: Option<(String, String, String)>,
 }
 
@@ -89,6 +90,7 @@ impl App {
             sync: read("sync.txt") == "on", size: None, free: None, checking: false,
             pending: std::env::args().skip_while(|a| a != "--launch").nth(1)
                 .filter(|a| !a.starts_with('-') && a.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')),
+            covers: Default::default(),
             close: read("close.txt") != "off", workers: read("workers.txt").parse().unwrap_or(0), busy: 0, opts: None,
         }
     }
@@ -319,7 +321,14 @@ impl App {
                     ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).galley(r.center() - text.size() / 2.0, text, DIM);
                     if !g.cover.is_empty() {
                         match backend::cover_uri(g) {
-                            Some(uri) => egui::Image::new(uri).rounding(10.0).show_loading_spinner(false).paint_at(ui, r),
+                            Some(uri) => {
+                                egui::Image::new(uri.as_str()).rounding(10.0).show_loading_spinner(false).paint_at(ui, r);
+                                if let Some(i) = self.covers.iter().position(|c| *c == uri) { self.covers.remove(i); }
+                                self.covers.push_back(uri);
+                                if self.covers.len() > 90 {
+                                    if let Some(old) = self.covers.pop_front() { ui.ctx().forget_image(&old); }
+                                }
+                            }
                             None => backend::want(g),
                         }
                     }

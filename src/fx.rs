@@ -82,18 +82,20 @@ pub fn search(ui: &mut Ui, text: &mut String) {
         });
 }
 
-/// 1 = slow, 2 = fast. Redraws at about 30 fps, only while the window is in front.
+/// 1 = slow, 2 = fast. Redraws at about 20 fps, only while the window is in front.
 pub fn snow(ui: &Ui, mode: u8) {
     if mode == 0 { return; }
     let (area, t) = (ui.clip_rect(), ui.input(|i| i.time) as f32);
     let speed = if mode == 1 { 22.0 } else { 70.0 };
-    for i in 1..70 {
+    for i in 1..50 {
         let f = |k: f32| (i as f32 * k).fract();
         let y = (f(0.4142) * area.height() + t * speed * (0.6 + f(0.73))) % area.height();
         let x = f(0.618) * area.width() + (t * 0.6 + i as f32).sin() * 12.0;
         ui.painter().circle_filled(area.min + vec2(x, y), 1.0 + f(0.29) * 1.8, ink().gamma_multiply(0.3));
     }
-    if ui.input(|i| i.focused) { ui.ctx().request_repaint_after(std::time::Duration::from_millis(33)); }
+    if ui.input(|i| i.focused && i.viewport().minimized != Some(true)) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+    }
 }
 
 /// Logo fades out over the first 1.2 seconds.
