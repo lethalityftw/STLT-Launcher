@@ -4,6 +4,7 @@ AppVersion=0.1.0
 AppPublisher=tensu
 DefaultDirName={autopf}\STLT Launcher
 PrivilegesRequired=lowest
+SetupIconFile=assets\icon.ico
 OutputDir=dist
 OutputBaseFilename=STLT-Launcher-Setup
 [Files]
