@@ -173,3 +173,51 @@ pub fn kill_tree(pid: u32) {
     }
     let _ = c.status();
 }
+
+static QUEUE: std::sync::Mutex<std::collections::VecDeque<(PathBuf, String)>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+
+fn cover_path(g: &Game) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    g.cover.hash(&mut h);
+    let id: String = g.id.chars().filter(char::is_ascii_alphanumeric).collect();
+    data_dir().join("covers").join(format!("{id}-{:x}.jpg", h.finish()))
+}
+
+/// The cached cover, if it has been saved already.
+pub fn cover_uri(g: &Game) -> Option<String> {
+    let p = cover_path(g);
+    p.exists().then(|| format!("file://{}", p.display()))
+}
+
+/// Moves a cover that is on screen to the front of the line.
+pub fn want(g: &Game) {
+    let p = cover_path(g);
+    if let Ok(mut q) = QUEUE.lock() {
+        if let Some(i) = q.iter().position(|x| x.0 == p) {
+            if i > 24 { if let Some(item) = q.remove(i) { q.push_front(item); } }
+        }
+    }
+}
+
+/// Saves every missing cover to disk once, six at a time.
+pub fn prefetch(games: &[Game], ctx: Context) {
+    let _ = fs::create_dir_all(data_dir().join("covers"));
+    let Ok(mut q) = QUEUE.lock() else { return };
+    let idle = q.is_empty();
+    *q = games.iter().filter(|g| g.cover.starts_with("https://")).map(|g| (cover_path(g), g.cover.clone()))
+        .filter(|(p, _)| !p.exists()).collect();
+    drop(q);
+    if !idle { return; }
+    for n in 0..6 {
+        let ctx = ctx.clone();
+        thread::spawn(move || loop {
+            let Some((path, url)) = QUEUE.lock().ok().and_then(|mut q| q.pop_front()) else { break };
+            let Ok(response) = ureq::get(&url).timeout(std::time::Duration::from_secs(20)).call() else { continue };
+            let mut data = Vec::new();
+            if response.into_reader().take(2_000_000).read_to_end(&mut data).is_err() { continue; }
+            let tmp = path.with_extension(format!("tmp{n}"));
+            if fs::write(&tmp, &data).is_ok() && fs::rename(&tmp, &path).is_ok() { ctx.request_repaint(); }
+        });
+    }
+}

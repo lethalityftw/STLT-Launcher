@@ -9,7 +9,7 @@ const BG: Color32 = Color32::from_rgb(10, 10, 10);
 const CARD: Color32 = Color32::from_rgb(20, 20, 21);
 const LINE: Color32 = Color32::from_rgb(34, 34, 36);
 const DIM: Color32 = Color32::from_rgb(140, 140, 145);
-const W: Color32 = Color32::WHITE;
+use fx::ink;
 
 #[derive(PartialEq, Clone, Copy)]
 enum Page { Library, Favorites, Downloads, Settings }
@@ -23,7 +23,7 @@ struct Download { id: String, pid: Option<u32>, args: Vec<String>, input: String
 struct App {
     tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg>,
     games: Vec<Game>, favs: Vec<String>, recent: Vec<String>,
-    page: Page, sort: Sort, only_installed: bool, menu: Option<String>,
+    page: Page, sort: Sort, only_installed: bool, menu: Option<String>, menu_at: egui::Pos2,
     search: String, code: String, folder: String, status: String,
     logged_in: bool, loading: bool, download: Option<Download>,
     snow: u8, accent: usize, sounds: bool, ignore: u32, toast: f64, shown: String,
@@ -35,9 +35,13 @@ fn read(f: &str) -> String { fs::read_to_string(backend::data_dir().join(f)).unw
 fn save(f: &str, text: &str) { let _ = fs::write(backend::data_dir().join(f), text); }
 
 fn pill(text: &str, on: bool) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).color(if on { BG } else { W }))
-        .fill(if on { W } else { CARD }).stroke(Stroke::new(1.0, LINE))
+    egui::Button::new(RichText::new(text).color(if on { BG } else { ink() }))
+        .fill(if on { ink() } else { CARD }).stroke(Stroke::new(1.0, LINE))
         .rounding(10.0).min_size(vec2(36.0, 32.0))
+}
+
+fn quiet(r: egui::Response, current: bool) -> egui::Response {
+    if current { r.on_hover_cursor(egui::CursorIcon::Default) } else { r }
 }
 
 fn card() -> egui::Frame {
@@ -72,7 +76,7 @@ impl App {
         let folder = read("folder.txt");
         App {
             tx, rx, games: vec![], favs: list("favorites.txt"), recent: list("recent.txt"),
-            page: Page::Library, sort: Sort::Recent, only_installed: false, menu: None,
+            page: Page::Library, sort: Sort::Recent, only_installed: false, menu: None, menu_at: egui::Pos2::ZERO,
             folder: if folder.is_empty() { "C:\\Games".into() } else { folder },
             search: String::new(), code: String::new(), status: String::new(),
             logged_in: false, loading: true, download: None,
@@ -96,7 +100,7 @@ impl App {
     fn receive(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
-                Msg::Library(g) => { self.logged_in = !g.is_empty(); self.games = g; self.loading = false; }
+                Msg::Library(g) => { backend::prefetch(&g, ctx.clone()); self.logged_in = !g.is_empty(); self.games = g; self.loading = false; }
                 Msg::Line(l) => if let Some(d) = &mut self.download {
                     let num = |k: &str| l.split(k).nth(1).and_then(|x| x.split_whitespace().next())
                         .and_then(|x| x.trim_end_matches('%').parse::<f32>().ok());
@@ -135,7 +139,6 @@ impl App {
         if self.workers > 0 { args.extend(["--max-workers".into(), self.workers.to_string()]); }
         self.download = Some(Download { id, args, input: input.into(), ..Default::default() });
         self.resume(ctx);
-        self.page = Page::Downloads;
     }
 
     fn resume(&mut self, ctx: &egui::Context) {
@@ -188,24 +191,25 @@ impl App {
         if drag.drag_started() { ctx.send_viewport_cmd(Cmd::StartDrag); }
         if drag.double_clicked() { ctx.send_viewport_cmd(Cmd::Maximized(!max)); }
         ui.horizontal_centered(|ui| {
-            ui.add(egui::Image::new(egui::include_image!("../assets/icon.png")).fit_to_exact_size(vec2(24.0, 24.0)));
-            ui.label(fx::bold("STLT", 15.0, W));
+            ui.add(egui::Image::new(egui::include_image!("../assets/icon.png")).tint(ink()).fit_to_exact_size(vec2(24.0, 24.0)));
+            ui.label(fx::bold("STLT", 15.0, ink()));
             ui.label(fx::bold("LAUNCHER", 15.0, DIM));
             ui.add_space(20.0);
             for (p, name) in [(Page::Library, "LIBRARY"), (Page::Favorites, "FAVORITES"),
                               (Page::Settings, "SETTINGS")] {
-                let color = if self.page == p { W } else { DIM };
+                let color = if self.page == p { ink() } else { DIM };
                 let r = ui.add(egui::Button::new(RichText::new(name).size(12.0).color(color)).frame(false));
-                if r.clicked() { self.page = p; }
+                let r = if self.page == p { r.on_hover_cursor(egui::CursorIcon::Default) } else { r };
+                if r.clicked() { self.page = p; self.menu = None; }
                 if self.page == p {
-                    ui.painter().hline(r.rect.x_range(), ui.max_rect().bottom() - 1.0, Stroke::new(2.0, W));
+                    ui.painter().hline(r.rect.x_range(), ui.max_rect().bottom() - 1.0, Stroke::new(2.0, ink()));
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 for kind in 0..3 {
                     let (r, hit) = ui.allocate_exact_size(vec2(36.0, 32.0), Sense::click());
                     let hit = hit.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    let (c, s, p) = (r.center(), Stroke::new(1.2, if hit.hovered() { W } else { DIM }), ui.painter());
+                    let (c, s, p) = (r.center(), Stroke::new(1.2, if hit.hovered() { ink() } else { DIM }), ui.painter());
                     match kind {
                         0 => { p.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], s);
                                p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], s); }
@@ -223,10 +227,10 @@ impl App {
 
     fn library(&mut self, ui: &mut egui::Ui) -> Option<Act> {
         let mut act = None;
-        let mut open = None;
+        let held = self.menu.clone();
         ui.horizontal(|ui| {
             let title = if self.page == Page::Favorites { "FAVORITES" } else { "LIBRARY" };
-            ui.label(fx::bold(title, 32.0, W));
+            ui.label(fx::bold(title, 32.0, ink()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button("☰ Filter and sort", |ui| {
                     ui.radio_value(&mut self.sort, Sort::Recent, "Recently played");
@@ -259,25 +263,24 @@ impl App {
                     ui.painter().rect_filled(r, 10.0, CARD);
                     let text = ui.painter().layout(g.title.clone(), egui::FontId::proportional(13.0), DIM, 160.0);
                     ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).galley(r.center() - text.size() / 2.0, text, DIM);
-                    if !g.cover.is_empty() { egui::Image::new(g.cover.as_str()).rounding(10.0).paint_at(ui, r); }
-                    if !(ui.rect_contains_pointer(r) || self.menu.as_ref() == Some(&g.id)) { continue; }
+                    if !g.cover.is_empty() {
+                        match backend::cover_uri(g) {
+                            Some(uri) => egui::Image::new(uri).rounding(10.0).show_loading_spinner(false).paint_at(ui, r),
+                            None => backend::want(g),
+                        }
+                    }
+                    let show = match &held { Some(m) => m == &g.id, None => ui.rect_contains_pointer(r) };
+                    if !show { continue; }
                     ui.painter().rect_filled(r, 10.0, Color32::from_black_alpha(120));
                     let fav = self.favs.contains(&g.id);
                     let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt(&g.id).max_rect(r));
                     let at = |x: f32, y: f32, w: f32| Rect::from_min_size(pos2(r.left() + x, r.top() + y), vec2(w, 34.0));
                     if ui.put(at(10.0, 10.0, 36.0), pill("❤", fav)).clicked() { act = Some(Act::Fav(g.id.clone())); }
                     if g.installed {
-                        ui.put(at(134.0, 10.0, 36.0), |ui: &mut egui::Ui| {
-                            let m = ui.menu_button("…", |ui| {
-                                for (text, a) in [("Play offline", Act::Play(g.id.clone(), true)), ("Launch options", Act::Options(g.id.clone())),
-                                    ("Update", Act::Update(g.id.clone())), ("Verify files", Act::Verify(g.id.clone())),
-                                    ("Uninstall", Act::Remove(g.id.clone()))] {
-                                    if ui.button(text).clicked() { act = Some(a); ui.close_menu(); }
-                                }
-                            });
-                            if m.inner.is_some() { open = Some(g.id.clone()); }
-                            m.response
-                        });
+                        if ui.put(at(134.0, 10.0, 36.0), pill("…", false)).clicked() {
+                            self.menu = Some(g.id.clone());
+                            self.menu_at = pos2(r.left() + 40.0, r.top() + 48.0);
+                        }
                         if ui.put(at(10.0, 196.0, 160.0), pill("▶ Play", true)).clicked() { act = Some(Act::Play(g.id.clone(), false)); }
                     } else if ui.put(at(10.0, 196.0, 160.0), pill("⬇ Install", false)).clicked() {
                         act = Some(Act::Ask(g.id.clone()));
@@ -285,12 +288,24 @@ impl App {
                 }
             });
         });
-        self.menu = open;
+        if let Some(id) = self.menu.clone() {
+            let area = egui::Area::new("card_menu".into()).order(egui::Order::Foreground).fixed_pos(self.menu_at)
+                .show(ui.ctx(), |ui| egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    for (text, a) in [("Play offline", Act::Play(id.clone(), true)), ("Launch options", Act::Options(id.clone())),
+                        ("Update", Act::Update(id.clone())), ("Verify files", Act::Verify(id.clone())), ("Uninstall", Act::Remove(id.clone()))] {
+                        if ui.add_sized([130.0, 24.0], egui::Button::new(text).frame(false)).clicked() { act = Some(a); self.menu = None; }
+                    }
+                }));
+            let rect = area.response.rect;
+            // Closes on a click elsewhere or on scrolling, never just because the pointer moved.
+            if held.is_some() && ui.input(|i| i.raw_scroll_delta.y != 0.0
+                || (i.pointer.any_pressed() && !i.pointer.interact_pos().map_or(false, |p| rect.contains(p)))) { self.menu = None; }
+        }
         act
     }
 
     fn downloads(&mut self, ui: &mut egui::Ui) {
-        ui.label(fx::bold("DOWNLOADS", 32.0, W));
+        ui.label(fx::bold("DOWNLOADS", 32.0, ink()));
         let accent = fx::ACCENTS[self.accent % 8];
         let (mut toggle, mut cancel) = (false, false);
         let Some(d) = &self.download else { card().show(ui, |ui| { ui.set_width(ui.available_width()); ui.label("Nothing downloading."); }); return; };
@@ -298,9 +313,9 @@ impl App {
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                if let Some(g) = game { ui.add(egui::Image::new(g.cover.as_str()).rounding(8.0).fit_to_exact_size(vec2(96.0, 128.0))); }
+                if let Some(uri) = game.and_then(|g| backend::cover_uri(g)) { ui.add(egui::Image::new(uri).rounding(8.0).fit_to_exact_size(vec2(96.0, 128.0))); }
                 ui.vertical(|ui| {
-                    ui.label(fx::bold(game.map_or(&d.id, |g| &g.title), 18.0, W));
+                    ui.label(fx::bold(game.map_or(&d.id, |g| &g.title), 18.0, ink()));
                     ui.add(egui::ProgressBar::new(d.progress).fill(accent));
                     let state = if d.pid.is_some() { "Downloading" } else { "Paused" };
                     ui.label(format!("{state}  {:.0}%   time left {}", d.progress * 100.0, d.eta));
@@ -323,48 +338,51 @@ impl App {
     }
 
     fn settings(&mut self, ui: &mut egui::Ui) {
-        ui.label(fx::bold("SETTINGS", 32.0, W));
+        ui.label(fx::bold("SETTINGS", 32.0, ink()));
         let accent = fx::ACCENTS[self.accent % 8];
         let section = |ui: &mut egui::Ui, name: &str, body: &mut dyn FnMut(&mut egui::Ui)| {
             ui.label(RichText::new(name).size(11.0).color(DIM));
             card().show(ui, |ui| { ui.set_width(ui.available_width()); body(ui); });
         };
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let tip = format!("How many download processes run at once. More can be faster, but uses more CPU and RAM.\nYour PC has {threads} CPU threads. Recommended: Auto (uses up to {}).\nPick 4 if you play while downloading.", (threads * 2).min(16));
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            section(ui, "ACCENT COLOUR", &mut |ui| { ui.horizontal(|ui| {
+            ui.columns(2, |c| {
+            section(&mut c[0], "ACCENT COLOUR", &mut |ui| { ui.horizontal(|ui| {
                 for (i, c) in fx::ACCENTS.iter().enumerate() {
                     if fx::swatch(ui, *c, self.accent == i).clicked() { self.accent = i; save("accent.txt", &i.to_string()); }
                 }
             }); });
-            section(ui, "SOUNDS", &mut |ui| { ui.horizontal(|ui| {
+            section(&mut c[0], "SOUNDS", &mut |ui| { ui.horizontal(|ui| {
                 if fx::switch(ui, self.sounds, accent).clicked() {
                     self.sounds = !self.sounds;
                     save("sounds.txt", if self.sounds { "on" } else { "off" });
                 }
                 ui.label("Click sounds for tabs and buttons");
             }); });
-            section(ui, "SNOWFALL", &mut |ui| { ui.horizontal(|ui| {
+            section(&mut c[0], "SNOWFALL", &mut |ui| { ui.horizontal(|ui| {
                 for (i, name) in ["Off", "Slow", "Fast"].iter().enumerate() {
-                    if ui.add(pill(name, self.snow == i as u8)).clicked() { self.snow = i as u8; save("snow.txt", &i.to_string()); }
+                    if quiet(ui.add(pill(name, self.snow == i as u8)), self.snow == i as u8).clicked() { self.snow = i as u8; save("snow.txt", &i.to_string()); }
                 }
             }); });
-            section(ui, "WHEN A GAME STARTS", &mut |ui| { ui.horizontal(|ui| {
+            section(&mut c[0], "WHEN A GAME STARTS", &mut |ui| { ui.horizontal(|ui| {
                 if fx::switch(ui, self.close, accent).clicked() {
                     self.close = !self.close;
                     save("close.txt", if self.close { "on" } else { "off" });
                 }
                 ui.label("Close the launcher completely");
             }); });
-            section(ui, "DOWNLOAD WORKERS", &mut |ui| { ui.horizontal(|ui| {
+            section(&mut c[1], "DOWNLOAD WORKERS", &mut |ui| { ui.horizontal(|ui| {
                 for n in [0u8, 4, 8, 16, 32] {
                     let name = if n == 0 { "Auto".to_string() } else { n.to_string() };
-                    if ui.add(pill(&name, self.workers == n)).clicked() { self.workers = n; save("workers.txt", &n.to_string()); }
+                    if quiet(ui.add(pill(&name, self.workers == n)), self.workers == n).on_hover_text(&tip).clicked() { self.workers = n; save("workers.txt", &n.to_string()); }
                 }
             }); });
-            section(ui, "INSTALL FOLDER", &mut |ui| { ui.horizontal(|ui| {
+            section(&mut c[1], "INSTALL FOLDER", &mut |ui| { ui.horizontal(|ui| {
                 if ui.add(pill("Browse", false)).clicked() { self.browse(); }
                 ui.label(&self.folder);
             }); });
-            section(ui, "ACCOUNT", &mut |ui| {
+            section(&mut c[1], "ACCOUNT", &mut |ui| {
                 if ui.add(pill("Sign out", false)).clicked() {
                     self.stop();
                     self.download = None;
@@ -372,6 +390,7 @@ impl App {
                     self.games.clear();
                     self.logged_in = false;
                 }
+            });
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| ui.label(RichText::new("by tensu").color(DIM)));
         });
@@ -393,7 +412,7 @@ impl App {
                 ui.set_width(380.0);
                 ui.label("Install location");
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&self.folder).color(W));
+                    ui.label(RichText::new(&self.folder).color(ink()));
                     if ui.add(pill("Browse", false)).clicked() { self.browse(); }
                 });
                 if id == "Fortnite" {
@@ -429,7 +448,7 @@ impl App {
     fn login(&mut self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
             ui.add_space(120.0);
-            ui.label(RichText::new("SIGN IN").size(32.0).color(W).strong());
+            ui.label(RichText::new("SIGN IN").size(32.0).color(ink()).strong());
             ui.label("Sign in on Epic’s website, then paste the authorizationCode value here.");
             if ui.add(pill("Open Epic sign-in", true)).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab("https://www.epicgames.com/id/login?redirectUrl=https%3A%2F%2Fwww.epicgames.com%2Fid%2Fapi%2Fredirect%3FclientId%3D34a02cf8f4414e29b15921876da36f9a%26responseType%3Dcode"));
@@ -450,6 +469,8 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive(ctx);
+        fx::pick(self.accent);
+        if ctx.style().visuals.override_text_color != Some(ink()) { ctx.style_mut(|s| s.visuals.override_text_color = Some(ink())); }
         let side = egui::Margin::symmetric(24.0, 0.0);
         egui::TopBottomPanel::top("nav").exact_height(48.0)
             .frame(egui::Frame::none().fill(BG).inner_margin(side)).show(ctx, |ui| self.top_bar(ui));
@@ -462,10 +483,10 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(self.toast - now));
         }
         if let Some(d) = self.download.as_ref().filter(|_| self.logged_in) {
-            let cover = self.games.iter().find(|g| g.id == d.id).map_or("", |g| &g.cover);
+            let cover = self.games.iter().find(|g| g.id == d.id).and_then(|g| backend::cover_uri(g)).unwrap_or_default();
             let text = if d.pid.is_some() { "Downloading" } else { "Paused" };
             if egui::TopBottomPanel::bottom("strip").exact_height(52.0)
-                .show(ctx, |ui| fx::strip(ui, cover, text, d.progress, fx::ACCENTS[self.accent % 8])).inner { self.page = Page::Downloads; }
+                .show(ctx, |ui| fx::strip(ui, &cover, text, d.progress, fx::ACCENTS[self.accent % 8])).inner { self.page = Page::Downloads; }
         }
         egui::Area::new("grip".into()).anchor(egui::Align2::RIGHT_BOTTOM, [-2.0, -2.0]).show(ctx, |ui| {
             if ui.add(egui::Label::new(RichText::new("◢").color(LINE)).sense(Sense::drag())).drag_started() {
@@ -522,7 +543,7 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 780.0])
+        viewport: egui::ViewportBuilder::default().with_inner_size([1180.0, 700.0])
             .with_min_inner_size([900.0, 560.0]).with_decorations(false)
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default()),
         ..Default::default()
