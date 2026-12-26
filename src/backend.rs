@@ -69,9 +69,9 @@ pub fn refresh(tx: Sender<Msg>, ctx: Context) {
 }
 
 /// Runs a Legendary command in the background and streams its log. Returns the PID.
-pub fn run(what: &str, args: &[&str], tx: Sender<Msg>, ctx: Context) -> Option<u32> {
+pub fn run(what: &str, args: &[&str], input: &str, tx: Sender<Msg>, ctx: Context) -> Option<u32> {
     let what = what.to_string();
-    let mut child = match command(args).stdout(Stdio::null()).stderr(Stdio::piped()).spawn() {
+    let mut child = match command(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn() {
         Ok(c) => c,
         Err(e) => {
             let _ = tx.send(Msg::Done { what, ok: false, log: e.to_string() });
@@ -79,12 +79,18 @@ pub fn run(what: &str, args: &[&str], tx: Sender<Msg>, ctx: Context) -> Option<u
         }
     };
     let pid = child.id();
+    // Answers Legendary's optional-pack question; blank means required files only.
+    if let Some(mut i) = child.stdin.take() {
+        let _ = std::io::Write::write_all(&mut i, format!("{input}\n").as_bytes());
+    }
     let err: Box<dyn Read + Send> = Box::new(child.stderr.take()?);
     thread::spawn(move || {
         let mut log = String::new();
         for line in BufReader::new(err).split(b'\n').map_while(Result::ok) {
             let line = String::from_utf8_lossy(&line).trim().to_string();
-                  if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(data_dir().join("log.txt")) { use std::io::Write; let _ = writeln!(f, "{line}"); }
+            if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(data_dir().join("log.txt")) {
+                let _ = std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes());
+            }
             if line.contains("ERROR") || line.contains("CRITICAL") { log = line.clone(); }
             let _ = tx.send(Msg::Line(line));
             ctx.request_repaint();
