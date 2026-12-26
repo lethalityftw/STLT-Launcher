@@ -84,6 +84,7 @@ pub fn run(what: &str, args: &[&str], tx: Sender<Msg>, ctx: Context) -> Option<u
         let mut log = String::new();
         for line in BufReader::new(err).split(b'\n').map_while(Result::ok) {
             let line = String::from_utf8_lossy(&line).trim().to_string();
+                  if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(data_dir().join("log.txt")) { use std::io::Write; let _ = writeln!(f, "{line}"); }
             if line.contains("ERROR") || line.contains("CRITICAL") { log = line.clone(); }
             let _ = tx.send(Msg::Line(line));
             ctx.request_repaint();
