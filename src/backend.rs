@@ -101,6 +101,12 @@ pub fn launch(id: &str, offline: bool, extra: &str, env: &str, tx: Sender<Msg>, 
 
 pub fn refresh(tx: Sender<Msg>, ctx: Context) {
     thread::spawn(move || {
+        // Signed out is a normal state (every new user), so Legendary is not even asked.
+        if crate::more::current().is_none() {
+            let _ = tx.send(Msg::Library(Vec::new()));
+            ctx.request_repaint();
+            return;
+        }
         let result = json(&["list", "--json"]).and_then(|all| {
             let installed: Vec<String> = json(&["list-installed", "--json"])?.iter()
                 .filter_map(|g| g["app_name"].as_str().map(String::from)).collect();
@@ -125,7 +131,15 @@ pub fn refresh(tx: Sender<Msg>, ctx: Context) {
         });
         let _ = tx.send(match result {
             Ok(g) => Msg::Library(g),
-            Err(log) => Msg::Done { what: "Loading library".into(), ok: false, log },
+            Err(log) => {
+                // A short message instead of Legendary's crash dump.
+                let log = if log.contains("credentials") || log.contains("Login failed") || log.contains("InvalidCredentials") {
+                    "Your sign-in has expired. Please sign in again.".into()
+                } else {
+                    log.lines().rev().find(|l| !l.starts_with("[PYI-")).unwrap_or("").to_string()
+                };
+                Msg::Done { what: "Loading library".into(), ok: false, log }
+            }
         });
         ctx.request_repaint();
     });
