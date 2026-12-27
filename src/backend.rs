@@ -163,21 +163,26 @@ pub fn run(what: &str, args: &[&str], input: &str, tx: Sender<Msg>, ctx: Context
     let err: Box<dyn Read + Send> = Box::new(child.stderr.take()?);
     thread::spawn(move || {
         let mut log = String::new();
+        let (mut last, mut trace) = (String::new(), false);
         for line in BufReader::new(err).split(b'\n').map_while(Result::ok) {
             let line = String::from_utf8_lossy(&line).trim().to_string();
             // Only problems are saved, redacted, and the file is capped at about 1 MB.
-            if line.contains("ERROR") || line.contains("CRITICAL") {
+            trace |= line.starts_with("Traceback");
+            let wrapper = line.starts_with("[PYI-");
+            if !line.is_empty() && !wrapper { last = redact(&line); }
+            if trace || line.contains("ERROR") || line.contains("CRITICAL") {
                 let p = data_dir().join("log.txt");
                 if fs::metadata(&p).map(|m| m.len()).unwrap_or(0) > 1_000_000 { let _ = fs::remove_file(&p); }
                 if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(p) {
                     let _ = std::io::Write::write_all(&mut f, format!("{}\n", redact(&line)).as_bytes());
                 }
             }
-            if line.contains("ERROR") || line.contains("CRITICAL") { log = redact(&line); }
+            if !wrapper && (line.contains("ERROR") || line.contains("CRITICAL")) { log = redact(&line); }
             let _ = tx.send(Msg::Line(line));
             ctx.request_repaint();
         }
         let ok = child.wait().map(|s| s.success()).unwrap_or(false);
+        if trace || log.is_empty() { log = last; }
         let _ = tx.send(Msg::Done { what, ok, log });
         ctx.request_repaint();
     });

@@ -590,7 +590,7 @@ impl App {
                         if self.high { tags.push("high_assets"); }
                         if self.epic { tags.push("epic_assets"); }
                         let folder = self.folder.clone();
-                        self.start(id.clone(), &["-y", "install", &id, "--base-path", &folder], &tags.join(", "), ctx);
+                        self.start(id.clone(), &["-y", "install", &id, "--base-path", &folder, "--skip-dlcs"], &tags.join(", "), ctx);
                         self.install = None;
                     }
                     if ui.add(pill("Cancel", false)).clicked() { self.install = None; }
