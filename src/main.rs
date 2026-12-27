@@ -2,6 +2,7 @@
 mod backend;
 mod extras;
 mod more;
+mod tray;
 mod fx;
 use backend::{Game, Msg};
 use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Sense, Stroke, ViewportCommand as Cmd};
@@ -82,7 +83,9 @@ impl App {
         let folder = read("folder.txt");
         App {
             tx, rx, games: vec![], favs: list("favorites.txt"), recent: list("recent.txt"),
-            page: Page::Library, sort: Sort::Recent, only_installed: false, menu: None, menu_at: egui::Pos2::ZERO,
+            page: Page::Library,
+            sort: match read("view.txt").split(' ').next() { Some("az") => Sort::Az, Some("za") => Sort::Za, _ => Sort::Recent },
+            only_installed: read("view.txt").ends_with("installed"), menu: None, menu_at: egui::Pos2::ZERO,
             folder: if folder.is_empty() { "C:\\Games".into() } else { folder },
             search: String::new(), code: String::new(), status: String::new(),
             logged_in: false, loading: true, download: None,
@@ -148,6 +151,9 @@ impl App {
 
     fn start(&mut self, id: String, args: &[&str], input: &str, ctx: &egui::Context) {
         if self.download.is_some() { self.status = "Another download is running.".into(); return; }
+        let title = self.games.iter().find(|g| g.id == id).map(|g| g.title.clone())
+            .or_else(|| self.games.iter().flat_map(|g| &g.dlcs).find(|d| d.0 == id).map(|d| d.1.clone()));
+        tray::set_job(title.as_deref().unwrap_or(&id));
         let mut args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         if self.workers > 0 { args.extend(["--max-workers".into(), self.workers.to_string()]); }
         self.download = Some(Download { id, args, input: input.into(), ..Default::default() });
@@ -288,6 +294,7 @@ impl App {
     fn library(&mut self, ui: &mut egui::Ui) -> Option<Act> {
         let mut act = None;
         let held = self.menu.clone();
+        let before = (self.sort, self.only_installed);
         ui.horizontal(|ui| {
             let title = if self.page == Page::Favorites { "FAVORITES" } else { "LIBRARY" };
             ui.label(fx::bold(title, 32.0, ink()));
@@ -304,7 +311,10 @@ impl App {
                 if self.loading { ui.spinner(); }
             });
         });
-        ui.add_space(8.0);
+        if before != (self.sort, self.only_installed) {
+            let sort = match self.sort { Sort::Az => "az", Sort::Za => "za", Sort::Recent => "recent" };
+            save("view.txt", &format!("{sort} {}", if self.only_installed { "installed" } else { "all" }));
+        }
         let needle = self.search.to_lowercase();
         let mut list: Vec<&Game> = self.games.iter().filter(|g| g.title.to_lowercase().contains(&needle)
             && (!self.only_installed || g.installed)
@@ -314,6 +324,8 @@ impl App {
             Sort::Az => {}
             Sort::Za => list.reverse(),
         }
+        let installed = list.iter().filter(|g| g.installed).count();
+        ui.label(RichText::new(format!("{} games · {installed} installed", list.len())).size(12.0).color(DIM));
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(16.0, 16.0);
@@ -335,6 +347,11 @@ impl App {
                             }
                             None => backend::want(g),
                         }
+                    }
+                    if g.installed {
+                        let tag = Rect::from_min_size(pos2(r.left() + 8.0, r.bottom() - 28.0), vec2(82.0, 20.0));
+                        ui.painter().rect_filled(tag, 6.0, Color32::from_black_alpha(210));
+                        ui.painter().text(tag.center(), egui::Align2::CENTER_CENTER, "✔ Installed", egui::FontId::proportional(11.0), Color32::from_rgb(110, 231, 160));
                     }
                     let show = match &held { Some(m) => m == &g.id, None => ui.rect_contains_pointer(r) };
                     if !show { continue; }
@@ -733,6 +750,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.stop();
         backend::kill_helpers();
+        tray::stop();
     }
 }
 
@@ -743,5 +761,6 @@ fn main() -> eframe::Result {
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default()),
         ..Default::default()
     };
+    tray::start();
     eframe::run_native("STLT Launcher", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }

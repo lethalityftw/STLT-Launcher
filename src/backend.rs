@@ -183,6 +183,7 @@ pub fn run(what: &str, args: &[&str], input: &str, tx: Sender<Msg>, ctx: Context
         }
         let ok = child.wait().map(|s| s.success()).unwrap_or(false);
         if trace || log.is_empty() { log = last; }
+        if ok && what == "Download" { crate::tray::downloaded(); }
         let _ = tx.send(Msg::Done { what, ok, log });
         ctx.request_repaint();
     });
