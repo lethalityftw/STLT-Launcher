@@ -10,7 +10,7 @@ SetupIconFile=assets\icon.ico
 OutputDir=dist
 OutputBaseFilename=STLT-Launcher-Setup
 [Files]
-Source: "target\release\stlt-launcher.exe"; DestDir: "{app}"
+Source: "target\release\stlt-launcher.exe"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{autoprograms}\STLT Launcher"; Filename: "{app}\stlt-launcher.exe"
 Name: "{autodesktop}\STLT Launcher"; Filename: "{app}\stlt-launcher.exe"
