@@ -327,13 +327,18 @@ impl App {
         let installed = list.iter().filter(|g| g.installed).count();
         ui.label(RichText::new(format!("{} games · {installed} installed", list.len())).size(12.0).color(DIM));
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            // Covers stretch so that every row fills the full width.
+            let room = ui.available_width() - 1.0;
+            let columns = ((room + 16.0) / 196.0).round().max(1.0);
+            let width = ((room - (columns - 1.0) * 16.0) / columns).floor();
+            let height = (width * 4.0 / 3.0).round();
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(16.0, 16.0);
                 for g in list {
-                    let (r, _) = ui.allocate_exact_size(vec2(180.0, 240.0), Sense::hover());
+                    let (r, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
                     if !ui.is_rect_visible(r) { continue; }
                     ui.painter().rect_filled(r, 10.0, CARD);
-                    let text = ui.painter().layout(g.title.clone(), egui::FontId::proportional(13.0), DIM, 160.0);
+                    let text = ui.painter().layout(g.title.clone(), egui::FontId::proportional(13.0), DIM, width - 20.0);
                     ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).galley(r.center() - text.size() / 2.0, text, DIM);
                     if !g.cover.is_empty() {
                         match backend::cover_uri(g) {
@@ -361,12 +366,12 @@ impl App {
                     let at = |x: f32, y: f32, w: f32| Rect::from_min_size(pos2(r.left() + x, r.top() + y), vec2(w, 34.0));
                     if ui.put(at(10.0, 10.0, 36.0), pill("❤", fav)).clicked() { act = Some(Act::Fav(g.id.clone())); }
                     if g.installed {
-                        if ui.put(at(134.0, 10.0, 36.0), pill("…", false)).clicked() {
+                        if ui.put(at(width - 46.0, 10.0, 36.0), pill("…", false)).clicked() {
                             self.menu = Some(g.id.clone());
                             self.menu_at = pos2(r.left() + 40.0, r.top() + 48.0);
                         }
-                        if ui.put(at(10.0, 196.0, 160.0), pill("▶ Play", true)).clicked() { act = Some(Act::Play(g.id.clone(), false)); }
-                    } else if ui.put(at(10.0, 196.0, 160.0), pill("⬇ Install", false)).clicked() {
+                        if ui.put(at(10.0, height - 44.0, width - 20.0), pill("▶ Play", true)).clicked() { act = Some(Act::Play(g.id.clone(), false)); }
+                    } else if ui.put(at(10.0, height - 44.0, width - 20.0), pill("⬇ Install", false)).clicked() {
                         act = Some(Act::Ask(g.id.clone()));
                     }
                 }
@@ -679,8 +684,10 @@ impl eframe::App for App {
             if egui::TopBottomPanel::bottom("strip").exact_height(52.0)
                 .show(ctx, |ui| fx::strip(ui, &cover, text, d.progress, fx::ACCENTS[self.accent % 8])).inner { self.page = Page::Downloads; }
         }
-        egui::Area::new("grip".into()).anchor(egui::Align2::RIGHT_BOTTOM, [-2.0, -2.0]).show(ctx, |ui| {
-            if ui.add(egui::Label::new(RichText::new("◢").color(LINE)).sense(Sense::drag())).drag_started() {
+        egui::Area::new("grip".into()).anchor(egui::Align2::RIGHT_BOTTOM, [0.0, 0.0]).show(ctx, |ui| {
+            // Invisible corner: only the cursor changes, so no font symbol is needed.
+            let (_, grip) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::drag());
+            if grip.on_hover_cursor(egui::CursorIcon::ResizeNwSe).drag_started() {
                 ctx.send_viewport_cmd(Cmd::BeginResize(egui::ResizeDirection::SouthEast));
             }
         });
